@@ -35,6 +35,7 @@ needs itself, into `posix-uefi/libuefi.a`.
 4. I have not found any gpu with win aa64 drivers, so use gop resolution changed it
 5. When not invoked from cli, it chainloads bootmgr
 6. Run `tablesfix.efi --licenses` (or `-L`) to print embedded project and third-party licenses
+7. Repair undeclared UEFI memory map holes (e.g. D920L11 overlapping PEI HOB bug) via DXE GCD services before OS handoff
 
 ## MPAM
 

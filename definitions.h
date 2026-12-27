@@ -468,8 +468,10 @@ typedef struct {
     0x7739f24c, 0x93d7, 0x11d4, {0x9a, 0x3a, 0x0, 0x90, 0x27, 0x3f, 0xc1, 0x4d} \
   }
 // from edk2/MdePkg/Include/Pi/PiHob.h
-#define EFI_HOB_TYPE_HANDOFF        0x0001
-#define EFI_HOB_TYPE_GUID_EXTENSION 0x0004
+#define EFI_HOB_TYPE_HANDOFF             0x0001
+#define EFI_HOB_TYPE_RESOURCE_DESCRIPTOR 0x0003
+#define EFI_HOB_TYPE_GUID_EXTENSION      0x0004
+#define EFI_RESOURCE_SYSTEM_MEMORY       0x00000000
 typedef struct {
   uint16_t    HobType;
   uint16_t    HobLength;
@@ -479,6 +481,69 @@ typedef struct {
   EFI_HOB_GENERIC_HEADER    Header;
   efi_guid_t                  Name;
 } EFI_HOB_GUID_TYPE;
+typedef struct {
+  EFI_HOB_GENERIC_HEADER    Header;
+  efi_guid_t                Owner;
+  uint32_t                  ResourceType;
+  uint32_t                  ResourceAttribute;
+  efi_physical_address_t    PhysicalStart;
+  uint64_t                  ResourceLength;
+} EFI_HOB_RESOURCE_DESCRIPTOR;
+
+// from edk2/MdePkg/Include/Pi/PiDxeCis.h
+#define EFI_DXE_SERVICES_TABLE_GUID \
+  { \
+    0x05ad34ba, 0x6f02, 0x4214, {0x95, 0x2e, 0x4d, 0xa0, 0x39, 0x8e, 0x2b, 0xb9} \
+  }
+#define EFI_DXE_SERVICES_SIGNATURE 0x565245535f455844ULL
+
+typedef enum {
+  EfiGcdMemoryTypeNonExistent = 0,
+  EfiGcdMemoryTypeReserved = 1,
+  EfiGcdMemoryTypeSystemMemory = 2,
+  EfiGcdMemoryTypeMemoryMappedIo = 3,
+  EfiGcdMemoryTypePersistent = 4,
+  EfiGcdMemoryTypeMoreReliable = 5,
+  EfiGcdMemoryTypeMaximum = 6
+} EFI_GCD_MEMORY_TYPE;
+
+typedef struct {
+  efi_physical_address_t BaseAddress;
+  uint64_t               Length;
+  uint64_t               Capabilities;
+  uint64_t               Attributes;
+  EFI_GCD_MEMORY_TYPE    GcdMemoryType;
+  efi_handle_t           ImageHandle;
+  efi_handle_t           DeviceHandle;
+} EFI_GCD_MEMORY_SPACE_DESCRIPTOR;
+
+typedef efi_status_t (EFIAPI *EFI_ADD_MEMORY_SPACE)(
+  EFI_GCD_MEMORY_TYPE    GcdMemoryType,
+  efi_physical_address_t BaseAddress,
+  uint64_t               Length,
+  uint64_t               Capabilities
+);
+
+typedef efi_status_t (EFIAPI *EFI_FREE_MEMORY_SPACE)(
+  efi_physical_address_t BaseAddress,
+  uint64_t               Length
+);
+
+typedef efi_status_t (EFIAPI *EFI_GET_MEMORY_SPACE_DESCRIPTOR)(
+  efi_physical_address_t          BaseAddress,
+  EFI_GCD_MEMORY_SPACE_DESCRIPTOR *Descriptor
+);
+
+typedef struct {
+  efi_table_header_t              Hdr;
+  EFI_ADD_MEMORY_SPACE            AddMemorySpace;
+  void                           *AllocateMemorySpace;
+  EFI_FREE_MEMORY_SPACE           FreeMemorySpace;
+  void                           *RemoveMemorySpace;
+  EFI_GET_MEMORY_SPACE_DESCRIPTOR GetMemorySpaceDescriptor;
+  void                           *SetMemorySpaceAttributes;
+  void                           *GetMemorySpaceMap;
+} EFI_DXE_SERVICES;
 
 extern void print_licenses(void);
 
