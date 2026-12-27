@@ -364,6 +364,11 @@ static char *dmi_string(const EFI_SMBIOS_TABLE_HEADER *dm, uint8_t s)
 }
 
 int main(int argc, char **argv) {
+    if (argc > 1 && (!strcmp(argv[1], "--licenses") || !strcmp(argv[1], "-L"))) {
+        print_licenses();
+        return 0;
+    }
+
     efi_status_t ret;
     efi_gop_t *gop = NULL;
     EFI_ACPI_TABLE_PROTOCOL *acpi_table = NULL;

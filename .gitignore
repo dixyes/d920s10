@@ -2,6 +2,7 @@
 *.efi
 *.pdb
 patch_bl
+licenses.c
 
 *.aml
 

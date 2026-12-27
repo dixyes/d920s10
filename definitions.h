@@ -480,4 +480,6 @@ typedef struct {
   efi_guid_t                  Name;
 } EFI_HOB_GUID_TYPE;
 
+extern void print_licenses(void);
+
 #endif // _DEFINATIONS_H

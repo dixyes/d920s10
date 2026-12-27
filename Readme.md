@@ -34,6 +34,7 @@ needs itself, into `posix-uefi/libuefi.a`.
 3. Offline DDRCs make linux hisi_pmu stuck (can be disabled by kernel param `initcall_blacklist=hisi_ddrc_pmu_module_init`), removed via ssdt
 4. I have not found any gpu with win aa64 drivers, so use gop resolution changed it
 5. When not invoked from cli, it chainloads bootmgr
+6. Run `tablesfix.efi --licenses` (or `-L`) to print embedded project and third-party licenses
 
 ## MPAM
 

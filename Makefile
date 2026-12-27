@@ -133,6 +133,9 @@ $(UACPI_PATH)/source/%.o: $(UACPI_PATH)/source/%.c uacpi_platform.h
 uacpi-clean:
 	rm -f $(UACPI_OBJS)
 
+licenses.c: LICENSE $(POSIX_UEFI_PATH)/LICENSE $(UACPI_PATH)/LICENSE tlsf.h gen_licenses.py
+	python3 gen_licenses.py $@
+
 tablesfix.efi: tablesfix.o dsdt_fix.o hob.o aml.o uacpi_kernel.o tlsf.o licenses.o $(POSIX_CRT) $(UACPI_OBJS) | posix-uefi
 	$(CC) $(LDFLAGS) $^ $(POSIX_LIB) -o $@
 
@@ -144,4 +147,4 @@ patch_bl: patch_bl.c
 
 .PHONY: clean
 clean: posix-uefi-clean uacpi-clean
-	rm -f *.o *.efi patch_bl
+	rm -f *.o *.efi patch_bl licenses.c
