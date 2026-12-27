@@ -1,6 +1,6 @@
 [submodule "posix-uefi"]
 	path = posix-uefi
-	url = https://gitlab.com/bztsrc/posix-uefi.git
+	url = https://github.com/dixyes-digital-wastes/posix-uefi
 [submodule "uACPI"]
 	path = uACPI
 	url = https://github.com/uACPI/uACPI
