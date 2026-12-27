@@ -560,9 +560,10 @@ int main(int argc, char **argv) {
     brprintf("Start patching\n");
 
     brprintf("(Windows) Uninstall PCCT\n");
-    if (cpus > 1) {
-        yprintf("SKIPPED, have more cpus: %d\n", cpus);
-    } else if (!has_pcct) {
+    // Always uninstall PCCT: the firmware PCCT table is malformed and crashes
+    // Windows regardless of CPU count.
+    (void)cpus;
+    if (!has_pcct) {
         yprintf("SKIPPED, not exist\n");
     } else if (!acpi_table) {
         yprintf("SKIPPED, cannot get ACPI Protocol\n");
