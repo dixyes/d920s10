@@ -18,6 +18,14 @@ cd d920s10
 make
 ```
 
+## Internal
+
+`posix-uefi` is a modified fork of bzt's posix-uefi (its `printf` buffer is off
+the stack; the upstream one overflows it). Its own makefile is not used: that
+one picks the host's include paths, and the host's `<stdint.h>` makes
+`uintptr_t` 32 bits wide. The Makefile compiles the ten sources this target
+needs itself, into `posix-uefi/libuefi.a`.
+
 ## Details
 
 0. Added DBG2 and SPCR for debug
