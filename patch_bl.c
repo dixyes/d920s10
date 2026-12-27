@@ -1,203 +1,462 @@
-
 #ifndef IN_UEFI
-#include <stdio.h>
-#include <stdint.h>
-#include <string.h>
-#include <unistd.h>
+#define _POSIX_C_SOURCE 200809L
+#include <errno.h>
 #include <fcntl.h>
-#include <stdlib.h>
 #include <stdbool.h>
-
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 #include <sys/stat.h>
-#include <sys/sendfile.h>
+#include <unistd.h>
 
-#define yprintf(fmt, ...) fprintf(stderr, "\033[1;33m" fmt "\033[0m", ##__VA_ARGS__)
-#define gprintf(fmt, ...) fprintf(stdout, "\033[1;32m" fmt "\033[0m", ##__VA_ARGS__)
+#define yprintf(...) do { fprintf(stderr, "\033[1;33m"); fprintf(stderr, __VA_ARGS__); fprintf(stderr, "\033[0m"); } while (0)
+#define gprintf(...) do { fprintf(stdout, "\033[1;32m"); fprintf(stdout, __VA_ARGS__); fprintf(stdout, "\033[0m"); } while (0)
+#else
+#include "definitions.h"
+#include <stdbool.h>
 #endif
 
-#pragma pack(push,1)
-typedef struct _fip_entry {
-    char uuid[16];
+#define FIP_MAGIC 0x12345678AA640001ULL
+#define FIP_HEADER_SIZE 16u
+#define FIP_ENTRY_SIZE 40u
+#define FIP_MAX_ENTRIES 64u
+#define MAX_INIT_SITES 32u
+#ifndef IN_UEFI
+#define MAX_BIOS_IMAGE_SIZE (256u * 1024u * 1024u)
+#define IO_CHUNK_MAX 0x7ffff000u
+
+static const uint8_t fip_magic_le[8] = {
+    0x01, 0x00, 0x64, 0xAA, 0x78, 0x56, 0x34, 0x12,
+};
+#endif
+
+static const uint8_t bl31_uuid[16] = {
+    0x47, 0xD4, 0x08, 0x6D, 0x4C, 0xFE, 0x98, 0x46,
+    0x9B, 0x95, 0x29, 0x50, 0xCB, 0xBD, 0x5A, 0x00,
+};
+
+typedef struct fip_entry_s {
+    uint8_t uuid[16];
     uint64_t file_offset;
     uint64_t file_size;
     uint64_t flags;
 } fip_entry;
 
-typedef struct _fip_header {
-    uint64_t magic; // 0x12345678AA640001 in le
-    uint64_t serial;
-    fip_entry entries[0];
-} fip_header;
-#pragma pack(pop)
-
-typedef struct _search_pattern {
-    const char *pattern;
-    const char *mask;
+typedef struct search_pattern_s {
+    const uint8_t *pattern;
+    const uint8_t *mask;
     size_t pattern_size;
 } search_pattern;
-#define EMPTY_PATTERN { NULL, NULL, 0 }
-#define SEARCH_PATTERN(pattern, mask) { pattern, mask, sizeof(pattern) - 1 }
 
-const search_pattern stub_patterns[] = {
-    // these strings is in executable section of EL3 code
-    // we use this as stub payload store
-    SEARCH_PATTERN("Unhandled Interrupt Exception in EL3.\n", NULL),
-    EMPTY_PATTERN
+typedef enum bl31_lookup_e {
+    BL31_NOT_FOUND = 0,
+    BL31_FOUND = 1,
+    BL31_INVALID = 2,
+} bl31_lookup_t;
+
+static const uint8_t stub_cave_str[] = "Unhandled Interrupt Exception in EL3.\n";
+
+static const search_pattern stub_patterns[] = {
+    // These strings live in the RX section of EL3 code and serve as the stub cave.
+    { stub_cave_str, NULL, sizeof(stub_cave_str) - 1u },
+    { NULL, NULL, 0 },
 };
 
-const search_pattern init_pattern[] = {
-    {
-        (const char[]){
-            // 0x00, 0x00, 0x90, 0xD2, // mov     x0, 0x8000
-            // 0x20, 0x00, 0xA0, 0xF2, // movk    x0, 1, lsl 16
-            // 0x20, 0x13, 0x1E, 0xD5, // msr     MDCR_EL3, x0
-            0xFF, 0x44, 0x03, 0xD5, // msr     DAIFClr, 4
-            0x00, 0x00, 0x80, 0xD2, // mov     x0, 0 -> will be replaced call to stub
-            0x40, 0x11, 0x1E, 0xD5 // msr     CPTR_EL3, x0
-        },
-        NULL,
-        12
-    },
-    EMPTY_PATTERN,
+static const uint8_t init_seq_bytes[] = {
+    // msr     DAIFClr, #4
+    // mov     x0, #0        -> replaced with BL to stub (x30 is dead here)
+    // msr     CPTR_EL3, x0
+    0xFF, 0x44, 0x03, 0xD5,
+    0x00, 0x00, 0x80, 0xD2,
+    0x40, 0x11, 0x1E, 0xD5,
 };
 
-const char stub_text[] = {
-    0x00, 0x00, 0x90, 0xd2, // mov x0, 0x8000
-    0x00, 0x3c, 0x50, 0xd3, // lsl x0, x0, #48
-    // x0 now is 0x8000000000000000
-    // set MPAM3_EL3: set to x0, which is MPAMEN = 1, enable MPAM
-    0x00, 0xa5, 0x1e, 0xd5, // msr S3_6_C10_C5_0, x0
+static const search_pattern init_patterns[] = {
+    { init_seq_bytes, NULL, sizeof(init_seq_bytes) },
+    { NULL, NULL, 0 },
+};
+
+static const uint8_t stub_text[] = {
+    0x00, 0x00, 0x90, 0xD2, // mov x0, #0x8000
+    0x00, 0x3C, 0x50, 0xD3, // lsl x0, x0, #48  (x0 = 0x8000000000000000)
+    0x00, 0xA5, 0x1E, 0xD5, // msr S3_6_C10_C5_0, x0  (MPAM3_EL3: MPAMEN=1, TRAPLOWER=0)
     0xDF, 0x3F, 0x03, 0xD5, // isb
-    0x00, 0x00, 0x80, 0xD2, // mov     x0, 0
-    0xc0, 0x03, 0x5f, 0xd6 // ret
+    0x00, 0x00, 0x80, 0xD2, // mov x0, #0
+    0xC0, 0x03, 0x5F, 0xD6, // ret
 };
 
-char *search_pattern_in_buffer(const search_pattern *patterns, const char *buf, size_t buf_size) {
-    for (int i = 0; patterns[i].pattern != NULL; i++) {
-        const search_pattern *p = &patterns[i];
-        for (size_t j = 0; j <= buf_size - p->pattern_size; j++) {
-            bool match = true;
-            for (size_t k = 0; k < p->pattern_size; k++) {
-                if (p->mask) {
-                    if ((buf[j + k] & p->mask[k]) != p->pattern[k]) {
-                        match = false;
-                        break;
-                    }
-                } else {
-                    if (buf[j + k] != p->pattern[k]) {
-                        match = false;
-                        break;
-                    }
-                }
-            }
-            if (match) {
-                return (char *)(buf + j);
-            }
+static uint64_t read_le64(const uint8_t *p) {
+    return ((uint64_t)p[0])
+         | ((uint64_t)p[1] << 8)
+         | ((uint64_t)p[2] << 16)
+         | ((uint64_t)p[3] << 24)
+         | ((uint64_t)p[4] << 32)
+         | ((uint64_t)p[5] << 40)
+         | ((uint64_t)p[6] << 48)
+         | ((uint64_t)p[7] << 56);
+}
+
+static void write_le32(uint8_t *p, uint32_t v) {
+    p[0] = (uint8_t)(v & 0xFFu);
+    p[1] = (uint8_t)((v >> 8) & 0xFFu);
+    p[2] = (uint8_t)((v >> 16) & 0xFFu);
+    p[3] = (uint8_t)((v >> 24) & 0xFFu);
+}
+
+static bool uuid_is_zero(const uint8_t uuid[16]) {
+    for (size_t i = 0; i < 16; i++) {
+        if (uuid[i] != 0) {
+            return false;
         }
     }
-    return NULL;
+    return true;
+}
+
+static bool pattern_matches_at(const search_pattern *p, const uint8_t *buf) {
+    if (p->mask) {
+        for (size_t k = 0; k < p->pattern_size; k++) {
+            if ((uint8_t)(buf[k] & p->mask[k]) != p->pattern[k]) {
+                return false;
+            }
+        }
+        return true;
+    }
+    return memcmp(buf, p->pattern, p->pattern_size) == 0;
+}
+
+static bool find_pattern_one(const search_pattern *p, const uint8_t *buf, size_t buf_size,
+                             size_t start_off, size_t step, size_t *out_off) {
+    if (!p->pattern || p->pattern_size == 0 || step == 0 || buf_size < p->pattern_size) {
+        return false;
+    }
+    size_t limit = buf_size - p->pattern_size;
+    for (size_t j = start_off; j <= limit; j += step) {
+        if (pattern_matches_at(p, buf + j)) {
+            *out_off = j;
+            return true;
+        }
+        if (limit - j < step) {
+            break;
+        }
+    }
+    return false;
+}
+
+static bl31_lookup_t find_bl31_entry(size_t size, const uint8_t *buf,
+                                     fip_entry *out_entry, size_t *out_fip_span) {
+    if (size < FIP_HEADER_SIZE) {
+        return BL31_NOT_FOUND;
+    }
+
+    uint64_t magic = read_le64(buf);
+    if (magic != FIP_MAGIC) {
+        return BL31_NOT_FOUND;
+    }
+
+    bool found = false;
+    bool terminated = false;
+    fip_entry bl31 = { { 0 }, 0, 0, 0 };
+    size_t toc_end = FIP_HEADER_SIZE;
+    size_t fip_span = FIP_HEADER_SIZE;
+
+    for (size_t i = 0; i < FIP_MAX_ENTRIES; i++) {
+        size_t entry_off = FIP_HEADER_SIZE + i * FIP_ENTRY_SIZE;
+        if (entry_off + FIP_ENTRY_SIZE > size) {
+            break;
+        }
+
+        fip_entry entry;
+        memcpy(entry.uuid, buf + entry_off, 16);
+        entry.file_offset = read_le64(buf + entry_off + 16);
+        entry.file_size = read_le64(buf + entry_off + 24);
+        entry.flags = read_le64(buf + entry_off + 32);
+        toc_end = entry_off + FIP_ENTRY_SIZE;
+
+        if (uuid_is_zero(entry.uuid)) {
+            terminated = true;
+            break;
+        }
+
+        if (entry.file_offset <= size && entry.file_size <= size - entry.file_offset) {
+            size_t end = (size_t)(entry.file_offset + entry.file_size);
+            if (end > fip_span) {
+                fip_span = end;
+            }
+        }
+
+        if (memcmp(entry.uuid, bl31_uuid, sizeof(bl31_uuid)) == 0) {
+            if (found) {
+                yprintf("Duplicate BL31 entry in FIP\n");
+                return BL31_INVALID;
+            }
+            bl31 = entry;
+            found = true;
+        }
+    }
+
+    if (!found) {
+        return BL31_NOT_FOUND;
+    }
+
+    if (!terminated) {
+        yprintf("FIP ToC is missing zero-UUID terminator within %u entries\n", FIP_MAX_ENTRIES);
+        return BL31_INVALID;
+    }
+
+    if (bl31.file_size == 0 || bl31.file_offset < toc_end ||
+        bl31.file_offset > size || bl31.file_size > size - bl31.file_offset) {
+        yprintf("BL31 entry out of bounds: offset 0x%08llx, size 0x%08llx (toc_end 0x%08zx, available 0x%08zx)\n",
+                (unsigned long long)bl31.file_offset, (unsigned long long)bl31.file_size,
+                toc_end, size);
+        return BL31_INVALID;
+    }
+
+    if (fip_span < toc_end) {
+        fip_span = toc_end;
+    }
+    *out_entry = bl31;
+    if (out_fip_span) {
+        *out_fip_span = fip_span;
+    }
+    return BL31_FOUND;
+}
+
+static int patch_bl31_entry(uint8_t *buf, const fip_entry *bl31_entry) {
+    uint8_t *bl31_base = buf + (size_t)bl31_entry->file_offset;
+    size_t bl31_size = (size_t)bl31_entry->file_size;
+
+    printf("BL31 entry found at FIP+0x%08llx, size 0x%08llx\n",
+           (unsigned long long)bl31_entry->file_offset,
+           (unsigned long long)bl31_entry->file_size);
+
+    // Pass 1a: locate stub cave inside BL31
+    const search_pattern *matched_stub = NULL;
+    size_t stub_raw_rel = 0;
+    for (size_t i = 0; stub_patterns[i].pattern != NULL; i++) {
+        if (find_pattern_one(&stub_patterns[i], bl31_base, bl31_size, 0, 1, &stub_raw_rel)) {
+            matched_stub = &stub_patterns[i];
+            break;
+        }
+    }
+    if (!matched_stub) {
+        size_t existing_stub = 0;
+        search_pattern existing_pat = { stub_text, NULL, sizeof(stub_text) };
+        if (find_pattern_one(&existing_pat, bl31_base, bl31_size, 0, 4, &existing_stub)) {
+            yprintf("BL31 appears to be already patched (stub present at FIP+0x%08llx)\n",
+                    (unsigned long long)(bl31_entry->file_offset + existing_stub));
+        } else {
+            yprintf("Stub pattern not found in BL31 image\n");
+        }
+        return 1;
+    }
+
+    printf("Found stub pattern at FIP+0x%08llx\n",
+           (unsigned long long)(bl31_entry->file_offset + stub_raw_rel));
+
+    // Align stub_start to a 4-byte boundary relative to the start of BL31
+    size_t pad = (4u - (stub_raw_rel & 3u)) & 3u;
+    if (pad > bl31_size - stub_raw_rel) {
+        yprintf("Aligned stub overflows BL31 image bounds\n");
+        return 1;
+    }
+    size_t stub_rel = stub_raw_rel + pad;
+    if (pad + sizeof(stub_text) > matched_stub->pattern_size) {
+        yprintf("Aligned stub (%zu bytes) does not fit inside matched cave (%zu bytes)\n",
+                pad + sizeof(stub_text), matched_stub->pattern_size);
+        return 1;
+    }
+    if (stub_rel > bl31_size || bl31_size - stub_rel < sizeof(stub_text)) {
+        yprintf("Aligned stub overflows BL31 image bounds\n");
+        return 1;
+    }
+    printf("Aligned stub start to FIP+0x%08llx\n",
+           (unsigned long long)(bl31_entry->file_offset + stub_rel));
+
+    // Pass 1b: collect and validate every 4-byte-aligned init site before mutating buf
+    size_t bl_sites[MAX_INIT_SITES];
+    uint32_t bl_instrs[MAX_INIT_SITES];
+    size_t site_count = 0;
+
+    for (size_t p_idx = 0; init_patterns[p_idx].pattern != NULL; p_idx++) {
+        const search_pattern *pat = &init_patterns[p_idx];
+        size_t cursor = 0;
+        size_t init_rel = 0;
+        while (find_pattern_one(pat, bl31_base, bl31_size, cursor, 4, &init_rel)) {
+            if (site_count >= MAX_INIT_SITES) {
+                yprintf("Too many init sites (> %u) in BL31 image\n", MAX_INIT_SITES);
+                return 1;
+            }
+            size_t site_end = init_rel + pat->pattern_size;
+            size_t stub_end = stub_rel + sizeof(stub_text);
+            if (init_rel < stub_end && stub_rel < site_end) {
+                yprintf("Init site at FIP+0x%08llx overlaps stub cave\n",
+                        (unsigned long long)(bl31_entry->file_offset + init_rel));
+                return 1;
+            }
+
+            size_t bl_site_rel = init_rel + 4u;
+            if (stub_rel > (size_t)INT64_MAX || bl_site_rel > (size_t)INT64_MAX) {
+                yprintf("Offset out of signed 64-bit range\n");
+                return 1;
+            }
+            int64_t bl_offset = ((int64_t)stub_rel - (int64_t)bl_site_rel) / 4;
+            if (bl_offset < -0x2000000 || bl_offset > 0x1FFFFFF) {
+                yprintf("Stub out of AArch64 BL range from FIP+0x%08llx\n",
+                        (unsigned long long)(bl31_entry->file_offset + bl_site_rel));
+                return 1;
+            }
+
+            bl_sites[site_count] = bl_site_rel;
+            bl_instrs[site_count] = 0x94000000u | ((uint32_t)bl_offset & 0x3FFFFFFu);
+            site_count++;
+
+            printf("Found init pattern at FIP+0x%08llx (patching BL at FIP+0x%08llx)\n",
+                   (unsigned long long)(bl31_entry->file_offset + init_rel),
+                   (unsigned long long)(bl31_entry->file_offset + bl_site_rel));
+
+            cursor = site_end;
+        }
+    }
+
+    if (site_count == 0) {
+        yprintf("Init pattern not found in BL31 image\n");
+        return 1;
+    }
+
+    // Pass 2: all validations succeeded — apply BL patches and copy stub atomically
+    for (size_t i = 0; i < site_count; i++) {
+        write_le32(bl31_base + bl_sites[i], bl_instrs[i]);
+    }
+    memcpy(bl31_base + stub_rel, stub_text, sizeof(stub_text));
+    return 0;
 }
 
 int patch_el3(size_t size, char *buf) {
-    int ret = 1;
-
-    fip_header *header = (fip_header *)buf;
-    if (header->magic != 0x12345678AA640001) {
-        yprintf("Invalid FIP header magic: 0x%016lx, bad dump or mismatch endian (this tool is only for little endian)\n", header->magic);
+    if (!buf || size < FIP_HEADER_SIZE) {
+        yprintf("Buffer too small for FIP header: %zu bytes\n", size);
         return 1;
     }
 
-    // find BL31 image entry
-    fip_entry *bl31_entry = NULL;
-    for (int i = 0; i < 16; i++) {
-        fip_entry *entry = &header->entries[i];
-        if (memcmp(entry->uuid, "\x47\xD4\x08\x6D\x4C\xFE\x98\x46\x9B\x95\x29\x50\xCB\xBD\x5A\x00", 16) == 0) {
-            bl31_entry = entry;
-            break;
-        }
+    uint8_t *ubuf = (uint8_t *)buf;
+    uint64_t magic = read_le64(ubuf);
+    if (magic != FIP_MAGIC) {
+        yprintf("Invalid FIP header magic: 0x%016llx, bad dump or mismatch endian\n",
+                (unsigned long long)magic);
+        return 1;
     }
-    if (!bl31_entry) {
+
+    fip_entry bl31_entry;
+    bl31_lookup_t status = find_bl31_entry(size, ubuf, &bl31_entry, NULL);
+    if (status == BL31_NOT_FOUND) {
         yprintf("BL31 entry not found in FIP\n");
         return 1;
     }
-
-    printf("BL31 entry found at offset 0x%08lx, size 0x%08lx\n", bl31_entry->file_offset, bl31_entry->file_size);
-
-    // find pattern for storing stub
-    const search_pattern *stub_pattern = NULL;
-    char *stub_start = NULL;
-    for (int i = 0; stub_patterns[i].pattern != NULL; i++) {
-        stub_start = search_pattern_in_buffer(&stub_patterns[i], buf + bl31_entry->file_offset, bl31_entry->file_size);
-        if (stub_start) {
-            stub_pattern = &stub_patterns[i];
-            break;
-        }
-    } 
-    if (!stub_pattern || !stub_start) {
-        yprintf("Stub pattern not found in BL31 image\n");
-        ret = 1;
-        goto end;
-    }
-    printf("Found pattern '%s' at offset 0x%08lx\n", stub_pattern->pattern, stub_start - buf);
-
-    // align stub_start to 4 bytes boundary ( relative to the start of BL31 image )
-    stub_start = buf + bl31_entry->file_offset + (((stub_start - (buf + bl31_entry->file_offset)) + 3) & ~3);
-    printf("Aligned stub start to offset 0x%08lx\n", stub_start - buf);
-
-
-    int patched = 0;
-    while (true) {
-        // find init sequence in BL31 image
-        char *init_start = search_pattern_in_buffer(init_pattern, buf + bl31_entry->file_offset, bl31_entry->file_size);
-        if (!init_start) {
-            if (!patched) {
-                yprintf("Init pattern not found in BL31 image\n");
-                ret = 1;
-                break;
-            } else {
-                ret = 0;
-                break;
-            }
-        }
-        printf("Found init pattern at offset 0x%08lx\n", init_start - buf);
-        patched = 1;
-
-        // generate bl instruction to call stub
-        // BL is at init_start + 4, offset is relative to BL's PC
-        intptr_t bl_offset = (stub_start - (init_start + 4)) / 4;
-        uint32_t bl_instr = 0x94000000 | (bl_offset & 0x3FFFFFF);
-
-        // patch init sequence to call stub
-        memcpy(init_start + 4, &bl_instr, sizeof(bl_instr));
+    if (status == BL31_INVALID) {
+        return 1;
     }
 
-    // copy stub code to stub_start
-    memcpy(stub_start, stub_text, sizeof(stub_text));
-
-    ret = 0;
-end:
-    return ret;
+    return patch_bl31_entry(ubuf, &bl31_entry);
 }
 
 #ifndef IN_UEFI
-int main (int argc, char **argv) {
+static bool read_all(int fd, uint8_t *buf, size_t size) {
+    size_t done = 0;
+    while (done < size) {
+        size_t chunk = size - done;
+        if (chunk > IO_CHUNK_MAX) {
+            chunk = IO_CHUNK_MAX;
+        }
+        ssize_t n = read(fd, buf + done, chunk);
+        if (n < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            perror("read input file");
+            return false;
+        }
+        if (n == 0) {
+            fprintf(stderr, "Unexpected EOF reading input file (%zu/%zu bytes)\n", done, size);
+            return false;
+        }
+        done += (size_t)n;
+    }
+    return true;
+}
+
+static bool write_all(int fd, const uint8_t *buf, size_t size) {
+    size_t done = 0;
+    while (done < size) {
+        size_t chunk = size - done;
+        if (chunk > IO_CHUNK_MAX) {
+            chunk = IO_CHUNK_MAX;
+        }
+        ssize_t n = write(fd, buf + done, chunk);
+        if (n < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            perror("write output file");
+            return false;
+        }
+        if (n == 0) {
+            fprintf(stderr, "Zero-byte write to output file (%zu/%zu bytes)\n", done, size);
+            return false;
+        }
+        done += (size_t)n;
+    }
+    if (fsync(fd) != 0) {
+        perror("fsync output file");
+        return false;
+    }
+    return true;
+}
+
+int main(int argc, char **argv) {
     int ret = 1;
     int fdr = -1, fdw = -1;
-    char *buf = NULL;
+    bool output_created = false;
+    uint8_t *buf = NULL;
     struct stat st;
 
-    printf("This patch is for D920S10 BIOS, to patch EL3 code to enable MPAM\n");
-    if (argc < 3) {
-        fprintf(stderr, "Usage: %s <bios dump as input_file> <patched dump as output_file>\n", argv[0]);
+    printf("This patch is for Hi1620 BIOS (D920S10/D920L11/W510), to patch EL3 code to enable MPAM\n");
+    if (argc != 3) {
+        const char *prog = (argc > 0 && argv[0]) ? argv[0] : "patch_bl";
+        fprintf(stderr, "Usage: %s <bios dump as input_file> <patched dump as output_file>\n", prog);
         goto end;
     }
 
-    if (faccessat(AT_FDCWD, argv[1], F_OK, 0) != 0) {
-        fprintf(stderr, "Input file %s does not exist\n", argv[1]);
+    // Pre-flight check before warning sleep; O_CREAT | O_EXCL below enforces this atomically.
+    if (lstat(argv[2], &st) == 0) {
+        fprintf(stderr, "Output file %s already exists\n", argv[2]);
+        goto end;
+    } else if (errno != ENOENT) {
+        perror("check output file");
         goto end;
     }
-    if (faccessat(AT_FDCWD, argv[2], F_OK, 0) == 0) {
-        fprintf(stderr, "Output file %s already exists\n", argv[2]);
+
+    fdr = open(argv[1], O_RDONLY);
+    if (fdr < 0) {
+        perror("open input file");
+        goto end;
+    }
+
+    if (fstat(fdr, &st) != 0) {
+        perror("fstat input file");
+        goto end;
+    }
+    if (!S_ISREG(st.st_mode)) {
+        fprintf(stderr, "Input file %s is not a regular file\n", argv[1]);
+        goto end;
+    }
+    if (st.st_size <= 0) {
+        fprintf(stderr, "Input file %s is empty\n", argv[1]);
+        goto end;
+    }
+    if ((uintmax_t)st.st_size > (uintmax_t)MAX_BIOS_IMAGE_SIZE) {
+        fprintf(stderr, "Input file %s is too large (%llu bytes, max %u)\n",
+                argv[1], (unsigned long long)st.st_size, MAX_BIOS_IMAGE_SIZE);
         goto end;
     }
 
@@ -207,70 +466,87 @@ int main (int argc, char **argv) {
         sleep(1);
     }
 
-    fdr = open(argv[1], O_RDONLY);
-    if (fdr < 0) {
-        perror("open input file");
-        goto end;
-    }
-
-    // the BL31 is at 0xba0000
-    if (lseek(fdr, 0xba0000, SEEK_SET) != 0xba0000) {
-        perror("seek input file");
-        goto end;
-    }
-    if (fstat(fdr, &st) != 0) {
-        perror("fstat input file");
-        goto end;
-    }
-
-    buf = malloc(0x100000);
+    size_t img_size = (size_t)st.st_size;
+    buf = malloc(img_size);
     if (!buf) {
         perror("malloc");
         goto end;
     }
 
-    ssize_t n = read(fdr, buf, 0x100000);
-    if (n < 0) {
-        perror("read input file");
+    if (!read_all(fdr, buf, img_size)) {
         goto end;
     }
 
-    if (patch_el3(0x100000, buf)) {
+    // Scan the entire image for every valid FIP containing a BL31 image
+    // (e.g. D920S10 at 0xba0000, D920L11 at 0xbb0000, W510 at 0xba0000 and 0xfa0000).
+    int fips_found = 0;
+    int fips_patched = 0;
+    size_t off = 0;
+    while (img_size >= FIP_HEADER_SIZE && off <= img_size - FIP_HEADER_SIZE) {
+        const uint8_t *hit = memchr(buf + off, fip_magic_le[0],
+                                    (img_size - FIP_HEADER_SIZE) - off + 1u);
+        if (!hit) {
+            break;
+        }
+        off = (size_t)(hit - buf);
+        if (memcmp(buf + off, fip_magic_le, sizeof(fip_magic_le)) != 0) {
+            off++;
+            continue;
+        }
+
+        fip_entry bl31_entry;
+        size_t fip_span = 0;
+        bl31_lookup_t status = find_bl31_entry(img_size - off, buf + off, &bl31_entry, &fip_span);
+        if (status == BL31_NOT_FOUND) {
+            off++;
+            continue;
+        }
+        if (status == BL31_INVALID) {
+            fprintf(stderr, "Corrupt or truncated FIP at 0x%08zx, file not changed\n", off);
+            goto end;
+        }
+
+        fips_found++;
+        printf("Found FIP with BL31 at image offset 0x%08zx\n", off);
+        if (patch_bl31_entry(buf + off, &bl31_entry) != 0) {
+            fprintf(stderr, "Patch failed for FIP at 0x%08zx, file not changed\n", off);
+            goto end;
+        }
+        fips_patched++;
+
+        if (fip_span > img_size - off) {
+            break;
+        }
+        off += fip_span;
+    }
+
+    if (fips_found == 0) {
+        yprintf("No valid FIP with BL31 found in %s (expected magic 0x%016llx)\n",
+                argv[1], (unsigned long long)FIP_MAGIC);
         fprintf(stderr, "Patch failed, file not changed\n");
         goto end;
     }
 
-    fdw = open(argv[2], O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    fdw = open(argv[2], O_WRONLY | O_CREAT | O_EXCL, 0644);
     if (fdw < 0) {
-        perror("open output file");
+        perror("create output file");
+        goto end;
+    }
+    output_created = true;
+
+    if (!write_all(fdw, buf, img_size)) {
         goto end;
     }
 
-    // copy file 0 - 0xba0000
-    if (lseek(fdr, 0, SEEK_SET) != 0) {
-        perror("seek input file");
+    if (close(fdw) != 0) {
+        fdw = -1;
+        perror("close output file");
         goto end;
     }
-    if (sendfile(fdw, fdr, NULL, 0xba0000) != 0xba0000) {
-        perror("copy input file to output file");
-        goto end;
-    }
-    // write patched BL31
-    if (write(fdw, buf, 0x100000) != 0x100000) {
-        perror("write patched BL31 to output file");
-        goto end;
-    }
-    // write remaining file 0xbc0000 - end
-    if (lseek(fdr, 0xba0000 + 0x100000, SEEK_SET) != 0xba0000 + 0x100000) {
-        perror("seek input file");
-        goto end;
-    }
-    if (sendfile(fdw, fdr, NULL, st.st_size - 0xba0000 - 0x100000) != st.st_size - 0xba0000 - 0x100000) {
-        perror("copy remaining input file to output file");
-        goto end;
-    }
+    fdw = -1;
 
-    printf("Patch successful, output file %s created\n", argv[2]);
+    gprintf("Patch successful (%d FIP(s) patched), output file %s created\n",
+            fips_patched, argv[2]);
 
     ret = 0;
 end:
@@ -282,6 +558,9 @@ end:
     }
     if (fdw >= 0) {
         close(fdw);
+    }
+    if (ret != 0 && output_created) {
+        unlink(argv[2]);
     }
 
     return ret;
