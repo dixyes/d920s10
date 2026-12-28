@@ -23,6 +23,7 @@ enum {
     OPT_GOP_MODE,
     OPT_CHAINLOAD,
     OPT_NO_CHAINLOAD,
+    OPT_D3000_CRT,
 };
 
 static const cli_option_t k_acpifix_cli_opts[] = {
@@ -40,6 +41,7 @@ static const cli_option_t k_acpifix_cli_opts[] = {
     { "gop-mode",     0,   CLI_ARG_REQUIRED, OPT_GOP_MODE },
     { "chainload",    0,   CLI_ARG_OPTIONAL, OPT_CHAINLOAD },
     { "no-chainload", 0,   CLI_ARG_NONE,     OPT_NO_CHAINLOAD },
+    { "d3000-crt",    0,   CLI_ARG_REQUIRED, OPT_D3000_CRT },
 };
 
 static char ascii_tolower_ch(char c) {
@@ -63,6 +65,27 @@ static bool ascii_strieq(const char *a, const char *b) {
     return *a == '\0' && *b == '\0';
 }
 
+static bool parse_u8_range(const char *s, uint8_t min_val, uint8_t max_val, uint8_t *out) {
+    if (s == NULL || s[0] == '\0' || out == NULL) {
+        return false;
+    }
+    unsigned int acc = 0;
+    for (size_t i = 0; s[i] != '\0'; i++) {
+        if (s[i] < '0' || s[i] > '9') {
+            return false;
+        }
+        acc = acc * 10U + (unsigned int)(s[i] - '0');
+        if (acc > (unsigned int)max_val) {
+            return false;
+        }
+    }
+    if (acc < (unsigned int)min_val || acc > (unsigned int)max_val) {
+        return false;
+    }
+    *out = (uint8_t)acc;
+    return true;
+}
+
 void acpifix_options_init_defaults(acpifix_options_t *opts) {
     if (opts == NULL) {
         return;
@@ -71,6 +94,8 @@ void acpifix_options_init_defaults(acpifix_options_t *opts) {
     opts->log_level = LOG_LEVEL_NORMAL;
     opts->gop_mode = GOP_MODE_AUTO;
     opts->chainload_mode = CHAINLOAD_AUTO;
+    opts->d3000_crt_explicit = false;
+    opts->d3000_crt_temp = D3000_CRT_DEFAULT_TEMP;
 }
 
 void acpifix_print_usage(const char *prog) {
@@ -95,6 +120,8 @@ void acpifix_print_usage(const char *prog) {
     printf("                               Set GOP mode selection (default: auto)\n");
     printf("      --chainload[=<path>]     Force chainload (optional custom EFI path)\n");
     printf("      --no-chainload           Do not chainload after applying fixes\n");
+    printf("      --d3000-crt=<50..150>    Override D3000 TZ00 critical trip temp in C (default: %u)\n",
+           (unsigned)D3000_CRT_DEFAULT_TEMP);
 }
 
 int acpifix_options_parse(acpifix_options_t *opts, int argc, char **argv) {
@@ -189,6 +216,19 @@ int acpifix_options_parse(acpifix_options_t *opts, int argc, char **argv) {
             opts->chainload_mode = CHAINLOAD_FORCE_OFF;
             opts->chainload_path = NULL;
             break;
+        case OPT_D3000_CRT: {
+            uint8_t temp = 0;
+            if (!parse_u8_range(arg, D3000_CRT_MIN_TEMP, D3000_CRT_MAX_TEMP, &temp)) {
+                log_error("acpifix: invalid --d3000-crt '%s' (expected integer in %u..%u)\n",
+                          arg != NULL ? arg : "",
+                          (unsigned)D3000_CRT_MIN_TEMP,
+                          (unsigned)D3000_CRT_MAX_TEMP);
+                return 1;
+            }
+            opts->d3000_crt_explicit = true;
+            opts->d3000_crt_temp = temp;
+            break;
+        }
         case CLI_RESULT_UNKNOWN:
             log_error("acpifix: unknown option: %s\n",
                       parser.err_opt != NULL ? parser.err_opt : "(unknown)");

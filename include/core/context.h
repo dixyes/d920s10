@@ -25,6 +25,10 @@ typedef enum {
     CHAINLOAD_FORCE_OFF = 2,
 } chainload_mode_t;
 
+#define D3000_CRT_MIN_TEMP     50U
+#define D3000_CRT_MAX_TEMP     150U
+#define D3000_CRT_DEFAULT_TEMP 105U
+
 typedef struct acpifix_options {
     bool show_help;
     bool show_licenses;
@@ -40,6 +44,8 @@ typedef struct acpifix_options {
     const char *enable_list;
     const char *disable_list;
     const char *only_list;
+    bool d3000_crt_explicit;
+    uint8_t d3000_crt_temp;
 } acpifix_options_t;
 
 typedef struct boot_context {

@@ -68,6 +68,8 @@ static void test_options_defaults_and_basic_flags(void) {
     ASSERT_NULL(opts.enable_list);
     ASSERT_NULL(opts.disable_list);
     ASSERT_NULL(opts.only_list);
+    ASSERT_FALSE(opts.d3000_crt_explicit);
+    ASSERT_UINT_EQ(opts.d3000_crt_temp, D3000_CRT_DEFAULT_TEMP);
 
     char *argv_flags[] = {
         "acpifix.efi",
@@ -162,6 +164,64 @@ static void test_options_reject_unknown_and_positional(void) {
     /* Reject empty --chainload= path. */
     char *argv_empty_cl[] = { "acpifix.efi", "--chainload=" };
     ASSERT_NE(acpifix_options_parse(&opts, 2, argv_empty_cl), 0);
+}
+
+static void test_options_d3000_crt(void) {
+    acpifix_options_t opts;
+
+    char *argv_min[] = { "acpifix.efi", "--d3000-crt=50" };
+    ASSERT_EQ(acpifix_options_parse(&opts, 2, argv_min), 0);
+    ASSERT_TRUE(opts.d3000_crt_explicit);
+    ASSERT_UINT_EQ(opts.d3000_crt_temp, 50U);
+
+    char *argv_mid[] = { "acpifix.efi", "--d3000-crt=105" };
+    ASSERT_EQ(acpifix_options_parse(&opts, 2, argv_mid), 0);
+    ASSERT_TRUE(opts.d3000_crt_explicit);
+    ASSERT_UINT_EQ(opts.d3000_crt_temp, 105U);
+
+    char *argv_max[] = { "acpifix.efi", "--d3000-crt=150" };
+    ASSERT_EQ(acpifix_options_parse(&opts, 2, argv_max), 0);
+    ASSERT_TRUE(opts.d3000_crt_explicit);
+    ASSERT_UINT_EQ(opts.d3000_crt_temp, 150U);
+
+    char *argv_low[] = { "acpifix.efi", "--d3000-crt=49" };
+    ASSERT_NE(acpifix_options_parse(&opts, 2, argv_low), 0);
+
+    char *argv_high[] = { "acpifix.efi", "--d3000-crt=151" };
+    ASSERT_NE(acpifix_options_parse(&opts, 2, argv_high), 0);
+
+    char *argv_zero[] = { "acpifix.efi", "--d3000-crt=0" };
+    ASSERT_NE(acpifix_options_parse(&opts, 2, argv_zero), 0);
+
+    char *argv_neg[] = { "acpifix.efi", "--d3000-crt=-10" };
+    ASSERT_NE(acpifix_options_parse(&opts, 2, argv_neg), 0);
+
+    char *argv_alpha[] = { "acpifix.efi", "--d3000-crt=105C" };
+    ASSERT_NE(acpifix_options_parse(&opts, 2, argv_alpha), 0);
+
+    char *argv_empty[] = { "acpifix.efi", "--d3000-crt=" };
+    ASSERT_NE(acpifix_options_parse(&opts, 2, argv_empty), 0);
+
+    char *argv_overflow[] = { "acpifix.efi", "--d3000-crt=99999999999999999999" };
+    ASSERT_NE(acpifix_options_parse(&opts, 2, argv_overflow), 0);
+
+    char *argv_missing[] = { "acpifix.efi", "--d3000-crt" };
+    ASSERT_NE(acpifix_options_parse(&opts, 2, argv_missing), 0);
+
+    char *argv_space[] = { "acpifix.efi", "--d3000-crt", "95" };
+    ASSERT_EQ(acpifix_options_parse(&opts, 3, argv_space), 0);
+    ASSERT_TRUE(opts.d3000_crt_explicit);
+    ASSERT_UINT_EQ(opts.d3000_crt_temp, 95U);
+
+    char *argv_leading_zero[] = { "acpifix.efi", "--d3000-crt=050" };
+    ASSERT_EQ(acpifix_options_parse(&opts, 2, argv_leading_zero), 0);
+    ASSERT_TRUE(opts.d3000_crt_explicit);
+    ASSERT_UINT_EQ(opts.d3000_crt_temp, 50U);
+
+    char *argv_repeat[] = { "acpifix.efi", "--d3000-crt=80", "--d3000-crt=120" };
+    ASSERT_EQ(acpifix_options_parse(&opts, 3, argv_repeat), 0);
+    ASSERT_TRUE(opts.d3000_crt_explicit);
+    ASSERT_UINT_EQ(opts.d3000_crt_temp, 120U);
 }
 
 /* --- Context initialization & chainload policy tests --- */
@@ -640,6 +700,7 @@ int main(int argc, char **argv) {
         TEST_CASE(test_options_defaults_and_basic_flags),
         TEST_CASE(test_options_gop_and_chainload),
         TEST_CASE(test_options_reject_unknown_and_positional),
+        TEST_CASE(test_options_d3000_crt),
         TEST_CASE(test_context_should_chainload_policy),
         TEST_CASE(test_context_hardware_smbios_acpi_and_uacpi),
         TEST_CASE(test_pipeline_sorts_by_phase_and_priority),
