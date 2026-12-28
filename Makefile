@@ -207,10 +207,10 @@ acpifix.efi: $(ACPIFIX_OBJS) $(TLSF_OBJ) $(LICENSES_OBJ) $(POSIX_CRT) $(UACPI_OB
 readnor.efi: $(READNOR_OBJ) $(POSIX_CRT) $(POSIX_LIB)
 	$(CC) $(LDFLAGS) $(READNOR_OBJ) $(POSIX_CRT) $(POSIX_LIB) -o $@
 
-patch_bl: patch_bl.c
-	$(HOST_CC) $(HOST_CFLAGS) -o $@ $<
+patch_bl: tools/hi1620/patch_bl.c src/common/cli.c include/hi1620/patch_el3.h include/common/cli.h
+	$(HOST_CC) $(HOST_CFLAGS) -Iinclude tools/hi1620/patch_bl.c src/common/cli.c -o $@
 
-check-patch-bl-uefi: patch_bl.c include/uefi/uefi_env.h include/common/log.h $(POSIX_DIR)/uefi.h
+check-patch-bl-uefi: tools/hi1620/patch_bl.c include/hi1620/patch_el3.h include/uefi/uefi_env.h include/common/log.h $(POSIX_DIR)/uefi.h
 	$(CC) $(APP_CFLAGS) -fsyntax-only $<
 
 # ARM64 unit tests (executed under qemu-aarch64)
@@ -227,7 +227,8 @@ TEST_BINS = \
 	$(TEST_BUILD_DIR)/test_pipeline \
 	$(TEST_BUILD_DIR)/test_memmap \
 	$(TEST_BUILD_DIR)/test_acpi_fixes \
-	$(TEST_BUILD_DIR)/test_dsdt_ssdt
+	$(TEST_BUILD_DIR)/test_dsdt_ssdt \
+	$(TEST_BUILD_DIR)/test_patch_bl
 
 $(TEST_MOCK_OBJ): tests/mock_uefi.c tests/mock_uefi.h $(wildcard include/uefi/*.h)
 	@mkdir -p $(dir $@)
@@ -277,6 +278,10 @@ $(TEST_BUILD_DIR)/test_acpi_fixes: tests/test_acpi_fixes.c src/fixes/fix_gop.c s
 $(TEST_BUILD_DIR)/test_dsdt_ssdt: tests/test_dsdt_ssdt.c src/fixes/fix_dsdt_missing_hid.c src/fixes/fix_hi1620_ddrc.c src/fixes/fix_ssdt_commit.c src/acpi/uacpi_kernel.c src/acpi/aml.c src/acpi/ssdt_builder.c src/uefi/hob.c src/common/log.c $(TEST_MOCK_OBJ) $(TEST_UACPI_LIB) tests/test_framework.h
 	@mkdir -p $(dir $@)
 	$(TEST_CC) $(TEST_CFLAGS) tests/test_dsdt_ssdt.c src/fixes/fix_dsdt_missing_hid.c src/fixes/fix_hi1620_ddrc.c src/fixes/fix_ssdt_commit.c src/acpi/uacpi_kernel.c src/acpi/aml.c src/acpi/ssdt_builder.c src/uefi/hob.c src/common/log.c $(TEST_MOCK_OBJ) $(TEST_UACPI_LIB) -o $@
+
+$(TEST_BUILD_DIR)/test_patch_bl: tests/test_patch_bl.c tools/hi1620/patch_bl.c src/common/log.c include/hi1620/patch_el3.h tests/test_framework.h
+	@mkdir -p $(dir $@)
+	$(TEST_CC) $(TEST_CFLAGS) -DPATCH_BL_LIB tests/test_patch_bl.c tools/hi1620/patch_bl.c src/common/log.c -o $@
 
 test: $(TEST_BINS)
 	@set -e; \
