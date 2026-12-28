@@ -1,5 +1,6 @@
 #include "test_framework.h"
 #include "mock_uefi.h"
+#include "hi1620/hob_ddrc.h"
 #include "hi1620/patch_el3.h"
 
 #include <stdio.h>
@@ -97,6 +98,26 @@ static void test_hisispi_no_args_and_help(void) {
     ASSERT_UINT_EQ(mock_uefi_live_pool_allocs(), 0u);
 }
 
+static void test_hisispi_midr_gate(void) {
+    mock_uefi_reset();
+    mock_spi_init(TEST_FLASH_SIZE, 0xFFu);
+    mock_set_midr_el1(0x410fd083ULL); /* non-Hi1620 ARM64 CPU */
+
+    /* Help still works on non-Hi1620 */
+    char *argv_help[] = { "hisispi.efi", "--help" };
+    ASSERT_EQ(hisispi_run(2, argv_help), 0);
+
+    /* Any SPI subcommand must be refused */
+    char *argv_read[] = { "hisispi.efi", "read", "-o", "/tmp/hisispi_t_nope.bin", "--length", "64K", "-q" };
+    ASSERT_NE(hisispi_run(7, argv_read), 0);
+
+    char *argv_patch[] = { "hisispi.efi", "patch-el3", "--length", "256K", "--dry-run", "-q" };
+    ASSERT_NE(hisispi_run(6, argv_patch), 0);
+
+    ASSERT_UINT_EQ(mock_spi_write_count(), 0u);
+    ASSERT_UINT_EQ(mock_uefi_live_pool_allocs(), 0u);
+}
+
 static void test_hisispi_read_and_verify(void) {
     const char *dump_path = "/tmp/hisispi_t_dump.bin";
     const char *slice_path = "/tmp/hisispi_t_slice.bin";
@@ -104,6 +125,7 @@ static void test_hisispi_read_and_verify(void) {
     remove(slice_path);
 
     mock_uefi_reset();
+    mock_set_midr_el1(HI1620_MIDR_VALUE);
     mock_spi_init(TEST_FLASH_SIZE, 0x00u);
 
     size_t flash_sz = 0;
@@ -159,6 +181,7 @@ static void test_hisispi_write_safety_guardrails(void) {
     remove(unaligned_path);
 
     mock_uefi_reset();
+    mock_set_midr_el1(HI1620_MIDR_VALUE);
     mock_spi_init(TEST_FLASH_SIZE, 0xAAu);
 
     uint8_t *data = (uint8_t *)malloc(2u * TEST_BLOCK_SIZE);
@@ -228,6 +251,7 @@ static void test_hisispi_write_success_backup_and_verify_fail(void) {
     remove(bak_path);
 
     mock_uefi_reset();
+    mock_set_midr_el1(HI1620_MIDR_VALUE);
     mock_spi_init(TEST_FLASH_SIZE, 0x00u);
 
     size_t flash_sz = 0;
@@ -297,6 +321,7 @@ static void test_hisispi_patch_el3_dry_run_and_apply(void) {
     remove(bak_path);
 
     mock_uefi_reset();
+    mock_set_midr_el1(HI1620_MIDR_VALUE);
     mock_spi_init(TEST_FLASH_SIZE, 0xFFu);
 
     size_t flash_sz = 0;
@@ -361,6 +386,7 @@ static void test_hisispi_patch_el3_dry_run_and_apply(void) {
 int main(int argc, char **argv) {
     static const test_case_t cases[] = {
         TEST_CASE(test_hisispi_no_args_and_help),
+        TEST_CASE(test_hisispi_midr_gate),
         TEST_CASE(test_hisispi_read_and_verify),
         TEST_CASE(test_hisispi_write_safety_guardrails),
         TEST_CASE(test_hisispi_write_success_backup_and_verify_fail),

@@ -76,11 +76,12 @@ hisispi.efi <subcommand> [options]
 
 ### Safety Guardrails (`write` & `patch-el3`)
 
-Non-dry-run destructive commands enforce all four protections before modifying flash:
-1. Must include `--i-am-really-sure-this-can-brick-my-board`.
-2. `offset` and `length` must be 64 KiB erase-block aligned (matching Hi1620 `SFCDriver`) and within the 16 MiB flash limit.
-3. Interactive double confirmation via UEFI console (`YES`, then `FLASH`; `ESC` or `Ctrl-C` aborts).
-4. Optional pre-write `--backup <file>` completes and flushes before erasing, followed by mandatory byte-for-byte read-back verification of every written sector.
+Non-dry-run destructive commands enforce all protections before modifying flash:
+1. All subcommands require a Hi1620 CPU (`MIDR_EL1 == 0x481fd010`) before accessing SPI NOR.
+2. Must include `--i-am-really-sure-this-can-brick-my-board`.
+3. `offset` and `length` must be 64 KiB erase-block aligned (matching Hi1620 `SFCDriver`) and within the 16 MiB flash limit.
+4. Interactive double confirmation via UEFI console (`YES`, then `FLASH`; `ESC` or `Ctrl-C` aborts).
+5. Optional pre-write `--backup <file>` completes and flushes before erasing, followed by mandatory byte-for-byte read-back verification of every written block.
 
 ### Examples
 

@@ -2,6 +2,7 @@
 #include "uefi/uefi_hisi_spi.h"
 #include "common/cli.h"
 #include "common/log.h"
+#include "hi1620/hob_ddrc.h"
 #include "hi1620/patch_el3.h"
 
 #include <errno.h>
@@ -1003,6 +1004,15 @@ int hisispi_run(int argc, char **argv) {
 
     if (args.subcmd == NULL) {
         log_error("[hisispi] Error: missing subcommand (use --help for usage)\n");
+        return 1;
+    }
+
+    uint64_t midr = arch_read_midr_el1();
+    if ((midr & HI1620_MIDR_MASK) != HI1620_MIDR_VALUE) {
+        log_error("[hisispi] REFUSED: unsupported CPU MIDR_EL1=0x%016llx "
+                  "(expected Hi1620 0x%08llx)\n",
+                  (unsigned long long)midr,
+                  (unsigned long long)HI1620_MIDR_VALUE);
         return 1;
     }
 
