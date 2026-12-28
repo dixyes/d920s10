@@ -1,6 +1,6 @@
 [submodule "posix-uefi"]
-	path = posix-uefi
+	path = third_party/posix-uefi
 	url = https://github.com/dixyes-digital-wastes/posix-uefi
 [submodule "uACPI"]
-	path = uACPI
+	path = third_party/uACPI
 	url = https://github.com/uACPI/uACPI
