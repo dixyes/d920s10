@@ -194,17 +194,19 @@ $(TLSF_OBJ): $(TLSF_PATH)/tlsf.c $(TLSF_PATH)/tlsf.h
 $(LICENSES_SRC): LICENSE $(POSIX_UEFI_PATH)/LICENSE $(UACPI_PATH)/LICENSE $(TLSF_PATH)/tlsf.h tools/gen_licenses.py
 	python3 tools/gen_licenses.py $@
 
-$(LICENSES_OBJ): $(LICENSES_SRC) include/core/licenses.h
+$(LICENSES_OBJ): $(LICENSES_SRC) include/core/licenses.h $(POSIX_DIR)/uefi.h
 	@mkdir -p $(dir $@)
-	$(CC) $(APP_CFLAGS) -c $< -o $@
+	$(CC) $(APP_CFLAGS) -MMD -MP -c $< -o $@
 
 $(EFI_BUILD_DIR)/src/%.o: src/%.c $(POSIX_DIR)/uefi.h
 	@mkdir -p $(dir $@)
-	$(CC) $(APP_CFLAGS) -c $< -o $@
+	$(CC) $(APP_CFLAGS) -MMD -MP -c $< -o $@
 
 $(EFI_BUILD_DIR)/tools/%.o: tools/%.c $(POSIX_DIR)/uefi.h
 	@mkdir -p $(dir $@)
-	$(CC) $(APP_CFLAGS) -c $< -o $@
+	$(CC) $(APP_CFLAGS) -MMD -MP -c $< -o $@
+
+-include $(sort $(ACPIFIX_OBJS:.o=.d) $(HISISPI_OBJS:.o=.d) $(LICENSES_OBJ:.o=.d))
 
 acpifix.efi: $(ACPIFIX_OBJS) $(TLSF_OBJ) $(LICENSES_OBJ) $(POSIX_CRT) $(UACPI_OBJS) $(POSIX_LIB)
 	$(CC) $(LDFLAGS) $(ACPIFIX_OBJS) $(TLSF_OBJ) $(LICENSES_OBJ) $(POSIX_CRT) $(UACPI_OBJS) $(POSIX_LIB) -o $@
@@ -235,6 +237,8 @@ TEST_BINS = \
 	$(TEST_BUILD_DIR)/test_dsdt_ssdt \
 	$(TEST_BUILD_DIR)/test_patch_bl \
 	$(TEST_BUILD_DIR)/test_hisispi
+
+$(TEST_BINS): $(wildcard include/*/*.h) $(wildcard src/acpi/*.h)
 
 $(TEST_MOCK_OBJ): tests/mock_uefi.c tests/mock_uefi.h $(wildcard include/uefi/*.h)
 	@mkdir -p $(dir $@)
