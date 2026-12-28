@@ -142,10 +142,15 @@ ACPIFIX_SRCS = \
 	src/fixes/fix_ssdt_commit.c
 ACPIFIX_OBJS = $(addprefix $(EFI_BUILD_DIR)/,$(ACPIFIX_SRCS:.c=.o))
 
-READNOR_OBJ = $(EFI_BUILD_DIR)/app/readnor.o
+HISISPI_SRCS = \
+	tools/hi1620/hisispi.c \
+	tools/hi1620/patch_bl.c \
+	src/common/cli.c \
+	src/common/log.c
+HISISPI_OBJS = $(addprefix $(EFI_BUILD_DIR)/,$(HISISPI_SRCS:.c=.o))
 
 .PHONY: all posix-uefi uacpi check-patch-bl-uefi test clean
-all: acpifix.efi readnor.efi
+all: acpifix.efi hisispi.efi
 
 ifeq ($(wildcard $(POSIX_DIR)/uefi.h),)
 $(POSIX_DEPS):
@@ -197,15 +202,15 @@ $(EFI_BUILD_DIR)/src/%.o: src/%.c $(POSIX_DIR)/uefi.h
 	@mkdir -p $(dir $@)
 	$(CC) $(APP_CFLAGS) -c $< -o $@
 
-$(READNOR_OBJ): readnor.c $(POSIX_DIR)/uefi.h
+$(EFI_BUILD_DIR)/tools/%.o: tools/%.c $(POSIX_DIR)/uefi.h
 	@mkdir -p $(dir $@)
-	$(CC) $(THIRD_PARTY_CFLAGS) -c $< -o $@
+	$(CC) $(APP_CFLAGS) -c $< -o $@
 
 acpifix.efi: $(ACPIFIX_OBJS) $(TLSF_OBJ) $(LICENSES_OBJ) $(POSIX_CRT) $(UACPI_OBJS) $(POSIX_LIB)
 	$(CC) $(LDFLAGS) $(ACPIFIX_OBJS) $(TLSF_OBJ) $(LICENSES_OBJ) $(POSIX_CRT) $(UACPI_OBJS) $(POSIX_LIB) -o $@
 
-readnor.efi: $(READNOR_OBJ) $(POSIX_CRT) $(POSIX_LIB)
-	$(CC) $(LDFLAGS) $(READNOR_OBJ) $(POSIX_CRT) $(POSIX_LIB) -o $@
+hisispi.efi: $(HISISPI_OBJS) $(POSIX_CRT) $(POSIX_LIB)
+	$(CC) $(LDFLAGS) $(HISISPI_OBJS) $(POSIX_CRT) $(POSIX_LIB) -o $@
 
 patch_bl: tools/hi1620/patch_bl.c src/common/cli.c include/hi1620/patch_el3.h include/common/cli.h
 	$(HOST_CC) $(HOST_CFLAGS) -Iinclude tools/hi1620/patch_bl.c src/common/cli.c -o $@
@@ -228,7 +233,8 @@ TEST_BINS = \
 	$(TEST_BUILD_DIR)/test_memmap \
 	$(TEST_BUILD_DIR)/test_acpi_fixes \
 	$(TEST_BUILD_DIR)/test_dsdt_ssdt \
-	$(TEST_BUILD_DIR)/test_patch_bl
+	$(TEST_BUILD_DIR)/test_patch_bl \
+	$(TEST_BUILD_DIR)/test_hisispi
 
 $(TEST_MOCK_OBJ): tests/mock_uefi.c tests/mock_uefi.h $(wildcard include/uefi/*.h)
 	@mkdir -p $(dir $@)
@@ -282,6 +288,10 @@ $(TEST_BUILD_DIR)/test_dsdt_ssdt: tests/test_dsdt_ssdt.c src/fixes/fix_dsdt_miss
 $(TEST_BUILD_DIR)/test_patch_bl: tests/test_patch_bl.c tools/hi1620/patch_bl.c src/common/log.c include/hi1620/patch_el3.h tests/test_framework.h
 	@mkdir -p $(dir $@)
 	$(TEST_CC) $(TEST_CFLAGS) -DPATCH_BL_LIB tests/test_patch_bl.c tools/hi1620/patch_bl.c src/common/log.c -o $@
+
+$(TEST_BUILD_DIR)/test_hisispi: tests/test_hisispi.c tools/hi1620/hisispi.c tools/hi1620/patch_bl.c src/common/cli.c src/common/log.c $(TEST_MOCK_OBJ) include/hi1620/patch_el3.h include/uefi/uefi_hisi_spi.h tests/test_framework.h
+	@mkdir -p $(dir $@)
+	$(TEST_CC) $(TEST_CFLAGS) -DPATCH_BL_LIB tests/test_hisispi.c tools/hi1620/hisispi.c tools/hi1620/patch_bl.c src/common/cli.c src/common/log.c $(TEST_MOCK_OBJ) -o $@
 
 test: $(TEST_BINS)
 	@set -e; \
