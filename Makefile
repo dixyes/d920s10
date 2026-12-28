@@ -138,6 +138,9 @@ ACPIFIX_SRCS = \
 	src/fixes/fix_memmap.c \
 	src/fixes/fix_hi1620_pcct.c \
 	src/fixes/fix_hi1620_serial.c \
+	src/fixes/fix_d3000_pcct.c \
+	src/fixes/fix_d3000_dbg2.c \
+	src/fixes/fix_d3000_tzcrt.c \
 	src/fixes/fix_dsdt_missing_hid.c \
 	src/fixes/fix_hi1620_ddrc.c \
 	src/fixes/fix_ssdt_commit.c
@@ -235,6 +238,7 @@ TEST_BINS = \
 	$(TEST_BUILD_DIR)/test_pipeline \
 	$(TEST_BUILD_DIR)/test_memmap \
 	$(TEST_BUILD_DIR)/test_acpi_fixes \
+	$(TEST_BUILD_DIR)/test_d3000_fixes \
 	$(TEST_BUILD_DIR)/test_dsdt_ssdt \
 	$(TEST_BUILD_DIR)/test_patch_bl \
 	$(TEST_BUILD_DIR)/test_hisispi
@@ -285,6 +289,10 @@ $(TEST_BUILD_DIR)/test_memmap: tests/test_memmap.c src/fixes/fix_memmap.c src/ue
 $(TEST_BUILD_DIR)/test_acpi_fixes: tests/test_acpi_fixes.c src/fixes/fix_gop.c src/fixes/fix_hi1620_pcct.c src/fixes/fix_hi1620_serial.c src/uefi/acpi.c src/common/log.c $(TEST_MOCK_OBJ) tests/test_framework.h
 	@mkdir -p $(dir $@)
 	$(TEST_CC) $(TEST_CFLAGS) tests/test_acpi_fixes.c src/fixes/fix_gop.c src/fixes/fix_hi1620_pcct.c src/fixes/fix_hi1620_serial.c src/uefi/acpi.c src/common/log.c $(TEST_MOCK_OBJ) -o $@
+
+$(TEST_BUILD_DIR)/test_d3000_fixes: tests/test_d3000_fixes.c src/fixes/fix_d3000_pcct.c src/fixes/fix_d3000_dbg2.c src/fixes/fix_d3000_tzcrt.c src/uefi/acpi.c src/common/log.c $(TEST_MOCK_OBJ) tests/test_framework.h
+	@mkdir -p $(dir $@)
+	$(TEST_CC) $(TEST_CFLAGS) tests/test_d3000_fixes.c src/fixes/fix_d3000_pcct.c src/fixes/fix_d3000_dbg2.c src/fixes/fix_d3000_tzcrt.c src/uefi/acpi.c src/common/log.c $(TEST_MOCK_OBJ) -o $@
 
 $(TEST_BUILD_DIR)/test_dsdt_ssdt: tests/test_dsdt_ssdt.c src/fixes/fix_dsdt_missing_hid.c src/fixes/fix_hi1620_ddrc.c src/fixes/fix_ssdt_commit.c src/acpi/uacpi_kernel.c src/acpi/aml.c src/acpi/ssdt_builder.c src/uefi/hob.c src/common/log.c $(TEST_MOCK_OBJ) $(TEST_UACPI_LIB) tests/test_framework.h
 	@mkdir -p $(dir $@)
