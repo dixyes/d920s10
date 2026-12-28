@@ -2,6 +2,7 @@
 #define ACPIFIX_UEFI_HELPERS_H
 
 #include "uefi/uefi_env.h"
+#include "uefi/uefi_acpi.h"
 #include "uefi/uefi_smbios.h"
 
 /* Find a vendor table by GUID in ST->ConfigurationTable. */
@@ -52,6 +53,15 @@ bool uefi_memmap_find_addr(
     uintn_t desc_size,
     uint64_t addr,
     efi_memory_descriptor_t *out_desc
+);
+
+/* Uninstall all ACPI tables matching signature via SDT + Table protocols. */
+int uefi_acpi_uninstall_by_sig(
+    EFI_ACPI_SDT_PROTOCOL *acpi_sdt,
+    EFI_ACPI_TABLE_PROTOCOL *acpi_table,
+    uint32_t signature,
+    const char *log_prefix,
+    size_t *out_uninstalled
 );
 
 #endif /* ACPIFIX_UEFI_HELPERS_H */
