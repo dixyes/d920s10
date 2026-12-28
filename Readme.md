@@ -1,6 +1,6 @@
 # acpifix (d920s10)
 
-ARM64 UEFI firmware and ACPI fix framework with built-in fixes and SPI/BL31 tools for Huawei Hi1620 / Kunpeng 920 boards (D920S10, TK620/TK630, D920L11, PT620, W510).
+ARM64 UEFI firmware and ACPI fix framework with built-in fixes for Huawei Hi1620 / Kunpeng 920 boards (D920S10, TK620/TK630, D920L11, PT620, W510), Phytium Tengrui D3000, and Hi1620 SPI/BL31 tools.
 
 ## Quick Start
 

@@ -10,6 +10,9 @@ All fixes are registered in a flat static table and executed in ascending `(phas
 | `memmap` | `memory` (`20`) | `10` | Generic UEFI | Repairs undeclared RAM holes covering the active UEFI stack in `GetMemoryMap()` via DXE GCD services |
 | `hi1620-pcct` | `acpi-tables` (`30`) | `10` | Hi1620 (`MIDR 0x481fd010`) | Uninstalls malformed firmware `PCCT` table(s) |
 | `hi1620-serial` | `acpi-tables` (`30`) | `20` | Hi1620 (except W510) | Installs `DBG2` and `SPCR` tables for PL011 UART0 (`0x94080000`, `DWORD` access, GIC GSI `141`) |
+| `d3000-pcct` | `acpi-tables` (`30`) | `10` | Phytium D3000 (`MIDR 0x70xx862x`) | Uninstalls firmware `PCCT` table(s) whose normal-cacheable shared-memory mapping conflicts with `TZ00._TMP` |
+| `d3000-dbg2` | `acpi-tables` (`30`) | `20` | Phytium D3000 | Rewrites `DBG2` PL011 (`0x28008000`) namespace string from `\_SB_.COM0` to `\_SB_.UAR0` |
+| `d3000-tzcrt` | `acpi-tables` (`30`) | `30` | Phytium D3000 (KunlunTech BIOS) | Repairs invalid `TZ00` critical trip temperature (`ZCRT`) in volatile `FeatureConfigVar` (default `105` °C, configurable via `--d3000-crt`) |
 | `dsdt-missing-hid` | `dsdt-collect` (`40`) | `10` | Generic ACPI | Scans DSDT via uACPI for `Device` nodes lacking both `_HID` and `_ADR` (e.g. `RTC0`, `COM1`, `COM2`) and queues synthetic `DIXYxxxx` `_HID` overrides |
 | `hi1620-ddrc` | `dsdt-collect` (`40`) | `20` | Hi1620 (`MIDR 0x481fd010`) | Reads the Hi1620 memory map HOB to find online DDR channels and disables offline `HISI0233` DDRC devices via `Name(_STA, Zero)` |
 | `ssdt-commit` | `dsdt-commit` (`50`) | `10` | Generic ACPI | Serializes all queued DSDT overrides into a single deduplicated `SSDT`, installs it via `EFI_ACPI_TABLE_PROTOCOL`, and releases uACPI + its TLSF arena |
@@ -27,6 +30,18 @@ Uninstalls all `PCCT` tables present on Hi1620 regardless of CPU count; malforme
 ### `hi1620-serial`
 - Installs `DBG2` and `SPCR` if absent, using `DWORD` (`AccessSize = 3`) for Hi1620 PL011 MMIO registers at `0x94080000`.
 - Automatically skipped on W510 (`SMBIOS` product containing `W510` or `PGU-WBY0`), where serial tables cause issues.
+
+### `d3000-pcct`
+Uninstalls `PCCT` on Phytium D3000. Windows maps the `PCCT` shared memory region (`0x36D05C00`) as Normal Write-Back Cacheable, poisoning the 4 KiB page (`0x36D05000`) shared with `TZ00._TMP` (`0x36D05B50`) and causing a synchronous external abort (`WHEA_UNCORRECTABLE_ERROR`) when ACPI reads CPU temperature.
+
+### `d3000-dbg2`
+Replaces `DBG2` when it contains an ARM PL011 entry at `0x28008000` with namespace string `\_SB_.COM0`, patching it to `\_SB_.UAR0` so Windows kernel debugger serial ownership matches the DSDT device name. Leaves `SPCR` untouched (managed by BIOS Setup).
+
+### `d3000-tzcrt`
+KunlunTech D3000 firmware copies `FeatureConfigVar` (GUID `067130aa-3678-11ee-8a78-ab8010db2b5f`, size `0x4d`) byte `0x27` into `\_SB.TZ00.ZCRT` during `ExitBootServices()` without range checking; when left at `0` °C, Windows triggers an immediate thermal S5 shutdown at boot.
+- By default, `d3000-tzcrt` updates byte `0x27` to `105` °C only if the current value is outside `50..150` °C.
+- Passing `--d3000-crt=<50..150>` forces byte `0x27` to the requested value (skipping only if it already matches).
+- Preserves the variable's existing attributes (no NVRAM flash write when volatile).
 
 ### `dsdt-missing-hid` & `hi1620-ddrc` (`ssdt-commit`)
 - Both collectors share a single lazily initialized uACPI namespace and a single `ssdt_builder_t`, emitting one combined `SSDT` with deduplicated `If (Zero) { External(...) }` declarations.

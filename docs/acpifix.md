@@ -28,6 +28,7 @@ No positional arguments are accepted; all control is through `getopt_long`-style
 | `--gop-mode=<mode>` | `auto`, `off`, or `WxH` | Select GOP display mode (`auto` chooses the highest preferred 16:9/16:10 mode up to 4K; e.g. `--gop-mode=1024x768`) |
 | `--chainload[=<path>]` | optional EFI path | Force chainloading after fixes complete (default path list if omitted, or explicit path such as `\EFI\Microsoft\Boot\bootmgfw.efi`) |
 | `--no-chainload` | none | Never chainload even when launched directly from UEFI Boot Manager |
+| `--d3000-crt=<50..150>` | integer °C | Override Phytium D3000 `TZ00` critical shutdown temperature in `FeatureConfigVar` (default: repair invalid values to `105` °C) |
 
 ## Chainload Policy
 
