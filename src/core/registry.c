@@ -6,8 +6,8 @@
 static const fix_module_t *const g_fix_modules[] = {
     &g_fix_gop,
     &g_fix_memmap,
-    &g_fix_pcct,
-    &g_fix_serial_tables,
+    &g_fix_hi1620_pcct,
+    &g_fix_hi1620_serial,
     &g_fix_dsdt_missing_hid,
     &g_fix_hi1620_ddrc,
     &g_fix_ssdt_commit,

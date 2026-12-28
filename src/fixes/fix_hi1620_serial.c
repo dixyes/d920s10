@@ -11,7 +11,7 @@
 #define HI1620_PL011_BASE 0x94080000ULL
 #define HI1620_PL011_GSI  141U
 
-static fix_probe_t fix_serial_tables_probe(boot_context_t *ctx, const char **reason) {
+static fix_probe_t fix_hi1620_serial_probe(boot_context_t *ctx, const char **reason) {
     if (ctx == NULL) {
         if (reason != NULL) {
             *reason = "invalid boot context";
@@ -102,12 +102,12 @@ static int install_dbg2(EFI_ACPI_TABLE_PROTOCOL *acpi_table) {
         &table_key
     );
     if (EFI_ERROR(ret)) {
-        log_error("fix_serial_tables: InstallAcpiTable(DBG2) failed: 0x%016llx\n",
+        log_error("fix_hi1620_serial: InstallAcpiTable(DBG2) failed: 0x%016llx\n",
                   (unsigned long long)ret);
         return 1;
     }
 
-    log_ok("fix_serial_tables: installed DBG2 (key=0x%llx)\n",
+    log_ok("fix_hi1620_serial: installed DBG2 (key=0x%llx)\n",
            (unsigned long long)table_key);
     return 0;
 }
@@ -159,25 +159,25 @@ static int install_spcr(EFI_ACPI_TABLE_PROTOCOL *acpi_table) {
         &table_key
     );
     if (EFI_ERROR(ret)) {
-        log_error("fix_serial_tables: InstallAcpiTable(SPCR) failed: 0x%016llx\n",
+        log_error("fix_hi1620_serial: InstallAcpiTable(SPCR) failed: 0x%016llx\n",
                   (unsigned long long)ret);
         return 1;
     }
 
-    log_ok("fix_serial_tables: installed SPCR (key=0x%llx)\n",
+    log_ok("fix_hi1620_serial: installed SPCR (key=0x%llx)\n",
            (unsigned long long)table_key);
     return 0;
 }
 
-static fix_status_t fix_serial_tables_apply(boot_context_t *ctx) {
+static fix_status_t fix_hi1620_serial_apply(boot_context_t *ctx) {
     if (ctx == NULL ||
         ctx->acpi_table == NULL || ctx->acpi_table->InstallAcpiTable == NULL) {
-        log_error("fix_serial_tables: ACPI Table Protocol unavailable\n");
+        log_error("fix_hi1620_serial: ACPI Table Protocol unavailable\n");
         return FIX_STATUS_FAILED;
     }
 
     if ((ctx->midr_el1 & HI1620_MIDR_MASK) != HI1620_MIDR_VALUE) {
-        log_error("fix_serial_tables: unsupported MIDR_EL1 0x%016llx\n",
+        log_error("fix_hi1620_serial: unsupported MIDR_EL1 0x%016llx\n",
                   (unsigned long long)ctx->midr_el1);
         return FIX_STATUS_FAILED;
     }
@@ -207,12 +207,12 @@ static fix_status_t fix_serial_tables_apply(boot_context_t *ctx) {
     return FIX_STATUS_OK;
 }
 
-const fix_module_t g_fix_serial_tables = {
-    .name            = "serial-tables",
+const fix_module_t g_fix_hi1620_serial = {
+    .name            = "hi1620-serial",
     .description     = "Install Hi1620 PL011 ACPI DBG2 and SPCR serial tables",
     .phase           = PHASE_ACPI_TABLES,
     .priority        = 20,
     .default_enabled = true,
-    .probe           = fix_serial_tables_probe,
-    .apply           = fix_serial_tables_apply,
+    .probe           = fix_hi1620_serial_probe,
+    .apply           = fix_hi1620_serial_apply,
 };

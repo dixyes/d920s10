@@ -160,10 +160,10 @@ static void test_pcct_hi1620_uninstalls_all_pcct(void) {
     mock_uefi_reset();
     log_set_level(LOG_LEVEL_QUIET);
 
-    ASSERT_STR_EQ(g_fix_pcct.name, "pcct");
-    ASSERT_EQ(g_fix_pcct.phase, PHASE_ACPI_TABLES);
-    ASSERT_EQ(g_fix_pcct.priority, 10);
-    ASSERT_TRUE(g_fix_pcct.default_enabled);
+    ASSERT_STR_EQ(g_fix_hi1620_pcct.name, "hi1620-pcct");
+    ASSERT_EQ(g_fix_hi1620_pcct.phase, PHASE_ACPI_TABLES);
+    ASSERT_EQ(g_fix_hi1620_pcct.priority, 10);
+    ASSERT_TRUE(g_fix_hi1620_pcct.default_enabled);
 
     EFI_ACPI_SDT_HEADER facp = make_dummy_table(EFI_SIGNATURE_32('F', 'A', 'C', 'P'));
     EFI_ACPI_SDT_HEADER pcct1 = make_dummy_table(EFI_ACPI_SIG_PCCT);
@@ -187,8 +187,8 @@ static void test_pcct_hi1620_uninstalls_all_pcct(void) {
     init_protocols(&ctx);
 
     const char *reason = NULL;
-    ASSERT_EQ(g_fix_pcct.probe(&ctx, &reason), FIX_PROBE_APPLY);
-    ASSERT_EQ(g_fix_pcct.apply(&ctx), FIX_STATUS_OK);
+    ASSERT_EQ(g_fix_hi1620_pcct.probe(&ctx, &reason), FIX_PROBE_APPLY);
+    ASSERT_EQ(g_fix_hi1620_pcct.apply(&ctx), FIX_STATUS_OK);
 
     ASSERT_FALSE(mock_acpi_has_signature(EFI_ACPI_SIG_PCCT));
     ASSERT_FALSE(ctx.has_pcct);
@@ -212,21 +212,21 @@ static void test_pcct_skip_conditions(void) {
     ctx.midr_el1 = 0x410fd080ULL;
     ctx.has_pcct = true;
     const char *reason = NULL;
-    ASSERT_EQ(g_fix_pcct.probe(&ctx, &reason), FIX_PROBE_SKIP);
+    ASSERT_EQ(g_fix_hi1620_pcct.probe(&ctx, &reason), FIX_PROBE_SKIP);
     ASSERT_STR_EQ(reason, "not Hi1620");
 
     /* PCCT absent skips. */
     ctx.midr_el1 = HI1620_MIDR_VALUE;
     ctx.has_pcct = false;
     reason = NULL;
-    ASSERT_EQ(g_fix_pcct.probe(&ctx, &reason), FIX_PROBE_SKIP);
+    ASSERT_EQ(g_fix_hi1620_pcct.probe(&ctx, &reason), FIX_PROBE_SKIP);
     ASSERT_STR_EQ(reason, "PCCT not present");
 
     /* Missing ACPI protocols skips. */
     ctx.has_pcct = true;
     ctx.acpi_sdt = NULL;
     reason = NULL;
-    ASSERT_EQ(g_fix_pcct.probe(&ctx, &reason), FIX_PROBE_SKIP);
+    ASSERT_EQ(g_fix_hi1620_pcct.probe(&ctx, &reason), FIX_PROBE_SKIP);
     ASSERT_STR_EQ(reason, "ACPI protocols unavailable");
 
     ASSERT_UINT_EQ(mock_uefi_live_pool_allocs(), 0);
@@ -238,10 +238,10 @@ static void test_serial_tables_hi1620_installs_dbg2_and_spcr(void) {
     mock_uefi_reset();
     log_set_level(LOG_LEVEL_QUIET);
 
-    ASSERT_STR_EQ(g_fix_serial_tables.name, "serial-tables");
-    ASSERT_EQ(g_fix_serial_tables.phase, PHASE_ACPI_TABLES);
-    ASSERT_EQ(g_fix_serial_tables.priority, 20);
-    ASSERT_TRUE(g_fix_serial_tables.default_enabled);
+    ASSERT_STR_EQ(g_fix_hi1620_serial.name, "hi1620-serial");
+    ASSERT_EQ(g_fix_hi1620_serial.phase, PHASE_ACPI_TABLES);
+    ASSERT_EQ(g_fix_hi1620_serial.priority, 20);
+    ASSERT_TRUE(g_fix_hi1620_serial.default_enabled);
 
     boot_context_t ctx;
     memset(&ctx, 0, sizeof(ctx));
@@ -252,8 +252,8 @@ static void test_serial_tables_hi1620_installs_dbg2_and_spcr(void) {
     init_protocols(&ctx);
 
     const char *reason = NULL;
-    ASSERT_EQ(g_fix_serial_tables.probe(&ctx, &reason), FIX_PROBE_APPLY);
-    ASSERT_EQ(g_fix_serial_tables.apply(&ctx), FIX_STATUS_OK);
+    ASSERT_EQ(g_fix_hi1620_serial.probe(&ctx, &reason), FIX_PROBE_APPLY);
+    ASSERT_EQ(g_fix_hi1620_serial.apply(&ctx), FIX_STATUS_OK);
 
     ASSERT_TRUE(ctx.has_dbg2);
     ASSERT_TRUE(ctx.has_spcr);
@@ -327,8 +327,8 @@ static void test_serial_tables_partial_install(void) {
     ctx.has_spcr = false;
     init_protocols(&ctx);
 
-    ASSERT_EQ(g_fix_serial_tables.probe(&ctx, NULL), FIX_PROBE_APPLY);
-    ASSERT_EQ(g_fix_serial_tables.apply(&ctx), FIX_STATUS_OK);
+    ASSERT_EQ(g_fix_hi1620_serial.probe(&ctx, NULL), FIX_PROBE_APPLY);
+    ASSERT_EQ(g_fix_hi1620_serial.apply(&ctx), FIX_STATUS_OK);
     ASSERT_UINT_EQ(mock_acpi_table_count(), 1U);
     ASSERT_FALSE(mock_acpi_has_signature(EFI_ACPI_SIG_DBG2));
     ASSERT_TRUE(mock_acpi_has_signature(EFI_ACPI_SIG_SPCR));
@@ -347,14 +347,14 @@ static void test_serial_tables_skip_conditions(void) {
     /* Non-Hi1620 skips. */
     ctx.midr_el1 = 0x410fd0c0ULL;
     const char *reason = NULL;
-    ASSERT_EQ(g_fix_serial_tables.probe(&ctx, &reason), FIX_PROBE_SKIP);
+    ASSERT_EQ(g_fix_hi1620_serial.probe(&ctx, &reason), FIX_PROBE_SKIP);
     ASSERT_STR_EQ(reason, "not Hi1620");
 
     /* W510 quirk skips. */
     ctx.midr_el1 = HI1620_MIDR_VALUE;
     ctx.is_w510 = true;
     reason = NULL;
-    ASSERT_EQ(g_fix_serial_tables.probe(&ctx, &reason), FIX_PROBE_SKIP);
+    ASSERT_EQ(g_fix_hi1620_serial.probe(&ctx, &reason), FIX_PROBE_SKIP);
     ASSERT_STR_EQ(reason, "disabled on W510");
 
     /* Already-present skips. */
@@ -362,7 +362,7 @@ static void test_serial_tables_skip_conditions(void) {
     ctx.has_dbg2 = true;
     ctx.has_spcr = true;
     reason = NULL;
-    ASSERT_EQ(g_fix_serial_tables.probe(&ctx, &reason), FIX_PROBE_SKIP);
+    ASSERT_EQ(g_fix_hi1620_serial.probe(&ctx, &reason), FIX_PROBE_SKIP);
     ASSERT_STR_EQ(reason, "DBG2 and SPCR already present");
 
     /* Missing ACPI Table Protocol skips. */
@@ -370,7 +370,7 @@ static void test_serial_tables_skip_conditions(void) {
     ctx.has_spcr = false;
     ctx.acpi_table = NULL;
     reason = NULL;
-    ASSERT_EQ(g_fix_serial_tables.probe(&ctx, &reason), FIX_PROBE_SKIP);
+    ASSERT_EQ(g_fix_hi1620_serial.probe(&ctx, &reason), FIX_PROBE_SKIP);
     ASSERT_STR_EQ(reason, "ACPI Table Protocol unavailable");
 
     ASSERT_UINT_EQ(mock_uefi_live_pool_allocs(), 0);

@@ -38,8 +38,8 @@ typedef struct fix_module {
 
 extern const fix_module_t g_fix_gop;
 extern const fix_module_t g_fix_memmap;
-extern const fix_module_t g_fix_pcct;
-extern const fix_module_t g_fix_serial_tables;
+extern const fix_module_t g_fix_hi1620_pcct;
+extern const fix_module_t g_fix_hi1620_serial;
 extern const fix_module_t g_fix_dsdt_missing_hid;
 extern const fix_module_t g_fix_hi1620_ddrc;
 extern const fix_module_t g_fix_ssdt_commit;
