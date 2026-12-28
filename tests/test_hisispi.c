@@ -8,8 +8,8 @@
 
 extern int hisispi_run(int argc, char **argv);
 
-#define TEST_FLASH_SIZE (64u * 1024u)
-#define TEST_SECTOR_SIZE 4096u
+#define TEST_FLASH_SIZE (256u * 1024u)
+#define TEST_BLOCK_SIZE (64u * 1024u)
 #define TEST_SAFETY_FLAG "--i-am-really-sure-this-can-brick-my-board"
 
 static void write_le64(uint8_t *p, uint64_t v) {
@@ -116,7 +116,7 @@ static void test_hisispi_read_and_verify(void) {
     }
 
     char *argv_read[] = {
-        "hisispi.efi", "read", "-o", (char *)dump_path, "--length", "64K", "-q"
+        "hisispi.efi", "read", "-o", (char *)dump_path, "--length", "256K", "-q"
     };
     ASSERT_EQ(hisispi_run(7, argv_read), 0);
 
@@ -161,10 +161,12 @@ static void test_hisispi_write_safety_guardrails(void) {
     mock_uefi_reset();
     mock_spi_init(TEST_FLASH_SIZE, 0xAAu);
 
-    uint8_t data[2u * TEST_SECTOR_SIZE];
-    memset(data, 0x55, sizeof(data));
-    write_test_file(in_path, data, sizeof(data));
-    write_test_file(unaligned_path, data, TEST_SECTOR_SIZE + 1u);
+    uint8_t *data = (uint8_t *)malloc(2u * TEST_BLOCK_SIZE);
+    ASSERT_NOT_NULL(data);
+    memset(data, 0x55, 2u * TEST_BLOCK_SIZE);
+    write_test_file(in_path, data, 2u * TEST_BLOCK_SIZE);
+    write_test_file(unaligned_path, data, TEST_BLOCK_SIZE + 1u);
+    free(data);
 
     /* 1) Missing safety flag -> refused, 0 writes */
     char *argv_no_flag[] = {
@@ -173,18 +175,18 @@ static void test_hisispi_write_safety_guardrails(void) {
     ASSERT_NE(hisispi_run(5, argv_no_flag), 0);
     ASSERT_UINT_EQ(mock_spi_write_count(), 0u);
 
-    /* 2) Unaligned offset -> refused even with safety flag, 0 writes */
+    /* 2) Non-64KiB-aligned offset (4 KiB) -> refused even with safety flag, 0 writes */
     char *argv_bad_off[] = {
         "hisispi.efi", "write", "-i", (char *)in_path,
-        "--offset", "0x100", TEST_SAFETY_FLAG, "-q"
+        "--offset", "0x1000", TEST_SAFETY_FLAG, "-q"
     };
     ASSERT_NE(hisispi_run(8, argv_bad_off), 0);
     ASSERT_UINT_EQ(mock_spi_write_count(), 0u);
 
-    /* 3) Unaligned length -> refused even with safety flag, 0 writes */
+    /* 3) Non-64KiB-aligned length -> refused even with safety flag, 0 writes */
     char *argv_bad_len[] = {
         "hisispi.efi", "write", "-i", (char *)unaligned_path,
-        "--length", "4097", TEST_SAFETY_FLAG, "-q"
+        "--length", "65537", TEST_SAFETY_FLAG, "-q"
     };
     ASSERT_NE(hisispi_run(8, argv_bad_len), 0);
     ASSERT_UINT_EQ(mock_spi_write_count(), 0u);
@@ -235,24 +237,29 @@ static void test_hisispi_write_success_backup_and_verify_fail(void) {
         flash[i] = (uint8_t)((i * 11u + 3u) & 0xFFu);
     }
 
-    const size_t write_off = TEST_SECTOR_SIZE;
-    const size_t write_len = 2u * TEST_SECTOR_SIZE;
+    const size_t write_off = TEST_BLOCK_SIZE;
+    const size_t write_len = 2u * TEST_BLOCK_SIZE;
 
-    uint8_t orig_region[2u * TEST_SECTOR_SIZE];
+    uint8_t *orig_region = (uint8_t *)malloc(write_len);
+    uint8_t *new_data = (uint8_t *)malloc(write_len);
+    uint8_t *bak_data = (uint8_t *)malloc(write_len);
+    ASSERT_NOT_NULL(orig_region);
+    ASSERT_NOT_NULL(new_data);
+    ASSERT_NOT_NULL(bak_data);
+
     memcpy(orig_region, flash + write_off, write_len);
 
-    uint8_t new_data[2u * TEST_SECTOR_SIZE];
     for (size_t i = 0; i < write_len; i++) {
         new_data[i] = (uint8_t)((i * 29u + 0xA1u) & 0xFFu);
     }
     write_test_file(in_path, new_data, write_len);
 
-    /* Successful write with backup + backspace edit test in confirmation */
+    /* Successful write with backup + confirmation */
     mock_conin_push_string("YES\rFLASH\r");
     char *argv_write[] = {
         "hisispi.efi", "write",
         "-i", (char *)in_path,
-        "--offset", "4K",
+        "--offset", "64K",
         "--backup", (char *)bak_path,
         TEST_SAFETY_FLAG, "-q"
     };
@@ -260,11 +267,10 @@ static void test_hisispi_write_success_backup_and_verify_fail(void) {
     ASSERT_UINT_EQ(mock_spi_write_count(), 2u);
 
     /* Backup file must match original flash bytes */
-    uint8_t bak_data[2u * TEST_SECTOR_SIZE];
     read_test_file(bak_path, bak_data, write_len);
     ASSERT_MEM_EQ(bak_data, orig_region, write_len);
 
-    /* Flash bytes at [4K, 12K) must match input file */
+    /* Flash bytes at [64K, 192K) must match input file */
     ASSERT_MEM_EQ(flash + write_off, new_data, write_len);
 
     /* Corrupt write enabled -> mandatory read-back verify must fail */
@@ -273,11 +279,14 @@ static void test_hisispi_write_success_backup_and_verify_fail(void) {
     char *argv_write_corrupt[] = {
         "hisispi.efi", "write",
         "-i", (char *)in_path,
-        "--offset", "4K",
+        "--offset", "64K",
         TEST_SAFETY_FLAG, "-q"
     };
     ASSERT_NE(hisispi_run(8, argv_write_corrupt), 0);
 
+    free(bak_data);
+    free(new_data);
+    free(orig_region);
     remove(in_path);
     remove(bak_path);
     ASSERT_UINT_EQ(mock_uefi_live_pool_allocs(), 0u);
@@ -295,7 +304,7 @@ static void test_hisispi_patch_el3_dry_run_and_apply(void) {
     ASSERT_NOT_NULL(flash);
     ASSERT_UINT_EQ(flash_sz, TEST_FLASH_SIZE);
 
-    build_synthetic_fip(flash, flash_sz, 0x4000u);
+    build_synthetic_fip(flash, flash_sz, 0x10000u);
 
     uint8_t *orig_flash = (uint8_t *)malloc(TEST_FLASH_SIZE);
     ASSERT_NOT_NULL(orig_flash);
@@ -303,7 +312,7 @@ static void test_hisispi_patch_el3_dry_run_and_apply(void) {
 
     /* 1) --dry-run succeeds without safety flag, 0 writes, flash untouched */
     char *argv_dry[] = {
-        "hisispi.efi", "patch-el3", "--length", "64K", "--dry-run", "-q"
+        "hisispi.efi", "patch-el3", "--length", "256K", "--dry-run", "-q"
     };
     ASSERT_EQ(hisispi_run(6, argv_dry), 0);
     ASSERT_UINT_EQ(mock_spi_write_count(), 0u);
@@ -311,7 +320,7 @@ static void test_hisispi_patch_el3_dry_run_and_apply(void) {
 
     /* 2) Missing safety flag -> fails, 0 writes */
     char *argv_no_flag[] = {
-        "hisispi.efi", "patch-el3", "--length", "64K", "-q"
+        "hisispi.efi", "patch-el3", "--length", "256K", "-q"
     };
     ASSERT_NE(hisispi_run(5, argv_no_flag), 0);
     ASSERT_UINT_EQ(mock_spi_write_count(), 0u);
@@ -321,16 +330,14 @@ static void test_hisispi_patch_el3_dry_run_and_apply(void) {
     mock_conin_push_string("YES\rFLASH\r");
     char *argv_apply[] = {
         "hisispi.efi", "patch-el3",
-        "--length", "64K",
+        "--length", "256K",
         "--backup", (char *)bak_path,
         TEST_SAFETY_FLAG, "-q"
     };
     ASSERT_EQ(hisispi_run(8, argv_apply), 0);
 
-    /* Only the changed 4 KiB sectors (2 of 16) should have been written */
-    ASSERT_TRUE(mock_spi_write_count() > 0u);
-    ASSERT_TRUE(mock_spi_write_count() < 16u);
-    ASSERT_UINT_EQ(mock_spi_write_count(), 2u);
+    /* Only the single changed 64 KiB block (1 of 4) should have been written */
+    ASSERT_UINT_EQ(mock_spi_write_count(), 1u);
 
     /* Backup file must match original unpatched flash */
     uint8_t *bak_buf = (uint8_t *)malloc(TEST_FLASH_SIZE);

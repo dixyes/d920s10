@@ -961,7 +961,9 @@ static efi_status_t EFIAPI mock_spi_erase(
     uint32_t length
 ) {
     (void)self;
-    if (!spi_range_valid(offset, length)) {
+    /* Match Hi1620 SFCDriver: Erase strictly requires 64 KiB block alignment. */
+    if (length == 0 || (offset % 65536u) != 0 || (length % 65536u) != 0 ||
+        !spi_range_valid(offset, length)) {
         return EFI_INVALID_PARAMETER;
     }
     memset(g_spi_buf + offset, 0xFF, length);

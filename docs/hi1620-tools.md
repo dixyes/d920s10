@@ -57,8 +57,8 @@ hisispi.efi <subcommand> [options]
 | --- | --- |
 | `read` | Dump `[offset, offset + length)` to `-o <file>` (defaults: `offset=0`, `length=16M`, `-o dump.bin`) |
 | `verify` | Compare SPI NOR region byte-for-byte against `-i <file>` and report the first mismatch |
-| `write` | Erase and write `-i <file>` to SPI NOR in 4 KiB sectors with mandatory read-back verify |
-| `patch-el3` | Read SPI NOR, run the embedded `patch_bl` multi-FIP MPAM patcher in memory, erase/write **only changed 4 KiB sectors**, and read-back verify |
+| `write` | Erase and write `-i <file>` to SPI NOR in 64 KiB erase blocks with mandatory read-back verify |
+| `patch-el3` | Read SPI NOR, run the embedded `patch_bl` multi-FIP MPAM patcher in memory, erase/write **only changed 64 KiB erase blocks**, and read-back verify |
 
 ### Options
 
@@ -78,7 +78,7 @@ hisispi.efi <subcommand> [options]
 
 Non-dry-run destructive commands enforce all four protections before modifying flash:
 1. Must include `--i-am-really-sure-this-can-brick-my-board`.
-2. `offset` and `length` must be 4 KiB sector-aligned and within the 16 MiB flash limit.
+2. `offset` and `length` must be 64 KiB erase-block aligned (matching Hi1620 `SFCDriver`) and within the 16 MiB flash limit.
 3. Interactive double confirmation via UEFI console (`YES`, then `FLASH`; `ESC` or `Ctrl-C` aborts).
 4. Optional pre-write `--backup <file>` completes and flushes before erasing, followed by mandatory byte-for-byte read-back verification of every written sector.
 

@@ -6,9 +6,10 @@
 
 #include <errno.h>
 
-#define HISISPI_SECTOR_SIZE  4096u
-#define HISISPI_DEFAULT_SIZE (16u * 1024u * 1024u)
-#define HISISPI_SAFETY_FLAG  "--i-am-really-sure-this-can-brick-my-board"
+#define HISISPI_IO_CHUNK_SIZE    4096u
+#define HISISPI_ERASE_BLOCK_SIZE (64u * 1024u)
+#define HISISPI_DEFAULT_SIZE     (16u * 1024u * 1024u)
+#define HISISPI_SAFETY_FLAG      "--i-am-really-sure-this-can-brick-my-board"
 
 #if defined(IN_UEFI)
 #define HISISPI_FOPEN_READ  "r"
@@ -106,8 +107,8 @@ static void print_usage(void) {
     printf("Subcommands:\n");
     printf("  read        Dump SPI NOR region to a file (defaults: offset=0, length=16M, -o dump.bin)\n");
     printf("  verify      Compare SPI NOR region byte-for-byte against -i <file>\n");
-    printf("  write       Erase & write -i <file> to SPI NOR (4 KiB aligned, read-back verified)\n");
-    printf("  patch-el3   Online scan & patch BL31 MPAM EL3 stub in SPI NOR (changed sectors only)\n\n");
+    printf("  write       Erase & write -i <file> to SPI NOR (64 KiB aligned, read-back verified)\n");
+    printf("  patch-el3   Online scan & patch BL31 MPAM EL3 stub in SPI NOR (changed 64 KiB blocks only)\n\n");
     printf("Options:\n");
     printf("  -h, --help       Show this help message and exit\n");
     printf("  -i, --input <f>  Input file path (required for verify and write)\n");
@@ -136,16 +137,16 @@ static bool validate_range(uint64_t offset, uint64_t length, bool require_aligne
         return false;
     }
     if (require_aligned) {
-        if ((offset % HISISPI_SECTOR_SIZE) != 0) {
-            log_error("[hisispi] Error: offset 0x%llx is not %u-byte sector aligned\n",
-                      (unsigned long long)offset, HISISPI_SECTOR_SIZE);
+        if ((offset % HISISPI_ERASE_BLOCK_SIZE) != 0) {
+            log_error("[hisispi] Error: offset 0x%llx is not %u-byte erase block aligned\n",
+                      (unsigned long long)offset, HISISPI_ERASE_BLOCK_SIZE);
             return false;
         }
-        if ((length % HISISPI_SECTOR_SIZE) != 0) {
-            log_error("[hisispi] Error: length 0x%llx (%llu bytes) is not %u-byte sector aligned\n",
+        if ((length % HISISPI_ERASE_BLOCK_SIZE) != 0) {
+            log_error("[hisispi] Error: length 0x%llx (%llu bytes) is not %u-byte erase block aligned\n",
                       (unsigned long long)length,
                       (unsigned long long)length,
-                      HISISPI_SECTOR_SIZE);
+                      HISISPI_ERASE_BLOCK_SIZE);
             return false;
         }
     }
@@ -197,8 +198,8 @@ static bool write_buffer_to_file(const char *path, const uint8_t *buf, size_t le
     size_t done = 0;
     while (done < len) {
         size_t chunk = len - done;
-        if (chunk > HISISPI_SECTOR_SIZE) {
-            chunk = HISISPI_SECTOR_SIZE;
+        if (chunk > HISISPI_IO_CHUNK_SIZE) {
+            chunk = HISISPI_IO_CHUNK_SIZE;
         }
         size_t nw = fwrite(buf + done, 1, chunk, fp);
         if (nw != chunk) {
@@ -236,10 +237,10 @@ static bool dump_flash_to_file(HISI_SPI_FLASH_PROTOCOL *norp,
         return false;
     }
 
-    uint8_t *buf = (uint8_t *)pool_alloc(HISISPI_SECTOR_SIZE);
+    uint8_t *buf = (uint8_t *)pool_alloc(HISISPI_IO_CHUNK_SIZE);
     if (buf == NULL) {
         log_error("[hisispi] Error: out of memory allocating %u-byte read buffer\n",
-                  HISISPI_SECTOR_SIZE);
+                  HISISPI_IO_CHUNK_SIZE);
         return false;
     }
 
@@ -254,8 +255,8 @@ static bool dump_flash_to_file(HISI_SPI_FLASH_PROTOCOL *norp,
     bool ok = true;
     uint64_t done = 0;
     while (done < length) {
-        uint32_t chunk = (length - done > HISISPI_SECTOR_SIZE)
-                             ? HISISPI_SECTOR_SIZE
+        uint32_t chunk = (length - done > HISISPI_IO_CHUNK_SIZE)
+                             ? HISISPI_IO_CHUNK_SIZE
                              : (uint32_t)(length - done);
         uint32_t cur_off = (uint32_t)(offset + done);
 
@@ -478,8 +479,8 @@ static int cmd_verify(const hisispi_args_t *args) {
     }
 
     int ret = 1;
-    uint8_t *file_buf = (uint8_t *)pool_alloc(HISISPI_SECTOR_SIZE);
-    uint8_t *flash_buf = (uint8_t *)pool_alloc(HISISPI_SECTOR_SIZE);
+    uint8_t *file_buf = (uint8_t *)pool_alloc(HISISPI_IO_CHUNK_SIZE);
+    uint8_t *flash_buf = (uint8_t *)pool_alloc(HISISPI_IO_CHUNK_SIZE);
     if (file_buf == NULL || flash_buf == NULL) {
         log_error("[hisispi] Error: out of memory allocating verify buffers\n");
         goto cleanup;
@@ -493,8 +494,8 @@ static int cmd_verify(const hisispi_args_t *args) {
 
     uint64_t done = 0;
     while (done < length) {
-        uint32_t chunk = (length - done > HISISPI_SECTOR_SIZE)
-                             ? HISISPI_SECTOR_SIZE
+        uint32_t chunk = (length - done > HISISPI_IO_CHUNK_SIZE)
+                             ? HISISPI_IO_CHUNK_SIZE
                              : (uint32_t)(length - done);
         size_t nr = fread(file_buf, 1, (size_t)chunk, fp);
         if (nr != (size_t)chunk) {
@@ -576,17 +577,17 @@ static int cmd_write(const hisispi_args_t *args) {
         return 1;
     }
 
-    uint64_t sectors = length / HISISPI_SECTOR_SIZE;
+    uint64_t blocks = length / HISISPI_ERASE_BLOCK_SIZE;
 
     if (args->dry_run) {
         log_header("[hisispi] DRY-RUN write plan (flash will NOT be modified):\n");
         log_info("  Input file : %s\n", args->input_path);
-        log_info("  Flash range: 0x%llx .. 0x%llx (%llu bytes, %llu sectors of %u bytes)\n",
+        log_info("  Flash range: 0x%llx .. 0x%llx (%llu bytes, %llu blocks of %u bytes)\n",
                  (unsigned long long)offset,
                  (unsigned long long)(offset + length),
                  (unsigned long long)length,
-                 (unsigned long long)sectors,
-                 HISISPI_SECTOR_SIZE);
+                 (unsigned long long)blocks,
+                 HISISPI_ERASE_BLOCK_SIZE);
         log_info("  Backup file: %s\n",
                  (args->backup_path != NULL) ? args->backup_path : "(none)");
         (void)file_close_ok(fp);
@@ -609,11 +610,11 @@ static int cmd_write(const hisispi_args_t *args) {
 
     log_warn("\n================ DANGER: SPI NOR FLASH WRITE ================\n");
     log_warn("  Input file : %s\n", args->input_path);
-    log_warn("  Flash range: 0x%llx .. 0x%llx (%llu bytes, %llu sectors)\n",
+    log_warn("  Flash range: 0x%llx .. 0x%llx (%llu bytes, %llu x 64 KiB blocks)\n",
              (unsigned long long)offset,
              (unsigned long long)(offset + length),
              (unsigned long long)length,
-             (unsigned long long)sectors);
+             (unsigned long long)blocks);
     log_warn("  Backup file: %s\n",
              (args->backup_path != NULL) ? args->backup_path : "(NONE - strongly recommended!)");
     log_warn("  Power loss or bad image during flashing can BRICK this board!\n");
@@ -638,30 +639,31 @@ static int cmd_write(const hisispi_args_t *args) {
     }
 
     int ret = 1;
-    uint8_t *write_buf = (uint8_t *)pool_alloc(HISISPI_SECTOR_SIZE);
-    uint8_t *verify_buf = (uint8_t *)pool_alloc(HISISPI_SECTOR_SIZE);
+    uint8_t *write_buf = (uint8_t *)pool_alloc(HISISPI_ERASE_BLOCK_SIZE);
+    uint8_t *verify_buf = (uint8_t *)pool_alloc(HISISPI_ERASE_BLOCK_SIZE);
     if (write_buf == NULL || verify_buf == NULL) {
         log_error("[hisispi] Error: out of memory allocating write/verify buffers\n");
         goto cleanup;
     }
 
-    log_info("[hisispi] Writing %llu sector(s) to SPI NOR...\n", (unsigned long long)sectors);
-    for (uint64_t done = 0; done < length; done += HISISPI_SECTOR_SIZE) {
-        size_t nr = fread(write_buf, 1, HISISPI_SECTOR_SIZE, fp);
-        if (nr != HISISPI_SECTOR_SIZE) {
+    log_info("[hisispi] Writing %llu block(s) (64 KiB each) to SPI NOR...\n",
+             (unsigned long long)blocks);
+    for (uint64_t done = 0; done < length; done += HISISPI_ERASE_BLOCK_SIZE) {
+        size_t nr = fread(write_buf, 1, HISISPI_ERASE_BLOCK_SIZE, fp);
+        if (nr != HISISPI_ERASE_BLOCK_SIZE) {
             log_error("[hisispi] Error: short read from '%s' at offset 0x%llx (read %zu/%u)\n",
-                      args->input_path, (unsigned long long)done, nr, HISISPI_SECTOR_SIZE);
+                      args->input_path, (unsigned long long)done, nr, HISISPI_ERASE_BLOCK_SIZE);
             goto cleanup;
         }
 
         uint32_t cur_off = (uint32_t)(offset + done);
-        efi_status_t st = norp->EraseWrite(norp, cur_off, write_buf, HISISPI_SECTOR_SIZE);
+        efi_status_t st = norp->EraseWrite(norp, cur_off, write_buf, HISISPI_ERASE_BLOCK_SIZE);
         if (EFI_ERROR(st)) {
             log_error("[hisispi] CRITICAL: EraseWrite failed at offset 0x%x: status=0x%016llx\n",
                       cur_off, (unsigned long long)st);
             goto cleanup;
         }
-        log_verbose("[hisispi] Wrote sector at 0x%x\n", cur_off);
+        log_verbose("[hisispi] Wrote 64 KiB block at 0x%x\n", cur_off);
     }
 
     log_info("[hisispi] Performing mandatory read-back verification...\n");
@@ -671,24 +673,24 @@ static int cmd_write(const hisispi_args_t *args) {
         goto cleanup;
     }
 
-    for (uint64_t done = 0; done < length; done += HISISPI_SECTOR_SIZE) {
-        size_t nr = fread(write_buf, 1, HISISPI_SECTOR_SIZE, fp);
-        if (nr != HISISPI_SECTOR_SIZE) {
+    for (uint64_t done = 0; done < length; done += HISISPI_ERASE_BLOCK_SIZE) {
+        size_t nr = fread(write_buf, 1, HISISPI_ERASE_BLOCK_SIZE, fp);
+        if (nr != HISISPI_ERASE_BLOCK_SIZE) {
             log_error("[hisispi] CRITICAL: failed to re-read '%s' at offset 0x%llx for verify\n",
                       args->input_path, (unsigned long long)done);
             goto cleanup;
         }
 
         uint32_t cur_off = (uint32_t)(offset + done);
-        efi_status_t st = norp->Read(norp, cur_off, verify_buf, HISISPI_SECTOR_SIZE);
+        efi_status_t st = norp->Read(norp, cur_off, verify_buf, HISISPI_ERASE_BLOCK_SIZE);
         if (EFI_ERROR(st)) {
             log_error("[hisispi] CRITICAL: read-back failed at offset 0x%x: status=0x%016llx\n",
                       cur_off, (unsigned long long)st);
             goto cleanup;
         }
 
-        if (memcmp(write_buf, verify_buf, HISISPI_SECTOR_SIZE) != 0) {
-            for (uint32_t i = 0; i < HISISPI_SECTOR_SIZE; i++) {
+        if (memcmp(write_buf, verify_buf, HISISPI_ERASE_BLOCK_SIZE) != 0) {
+            for (uint32_t i = 0; i < HISISPI_ERASE_BLOCK_SIZE; i++) {
                 if (write_buf[i] != verify_buf[i]) {
                     log_error("[hisispi] CRITICAL READ-BACK VERIFY FAILURE at flash offset 0x%llx: "
                               "expected 0x%02x, actual 0x%02x! DO NOT REBOOT before restoring backup!\n",
@@ -701,8 +703,8 @@ static int cmd_write(const hisispi_args_t *args) {
         }
     }
 
-    log_ok("[hisispi] Write and read-back verification PASSED (%llu bytes, %llu sectors)\n",
-           (unsigned long long)length, (unsigned long long)sectors);
+    log_ok("[hisispi] Write and read-back verification PASSED (%llu bytes, %llu x 64 KiB blocks)\n",
+           (unsigned long long)length, (unsigned long long)blocks);
     ret = 0;
 
 cleanup:
@@ -768,9 +770,9 @@ static int cmd_patch_el3(const hisispi_args_t *args) {
              (unsigned long long)(offset + length),
              (unsigned long long)length);
 
-    for (uint64_t done = 0; done < length; done += HISISPI_SECTOR_SIZE) {
+    for (uint64_t done = 0; done < length; done += HISISPI_IO_CHUNK_SIZE) {
         uint32_t cur_off = (uint32_t)(offset + done);
-        efi_status_t st = norp->Read(norp, cur_off, orig_buf + done, HISISPI_SECTOR_SIZE);
+        efi_status_t st = norp->Read(norp, cur_off, orig_buf + done, HISISPI_IO_CHUNK_SIZE);
         if (EFI_ERROR(st)) {
             log_error("[hisispi] Error: SPI Read failed at offset 0x%x: status=0x%016llx\n",
                       cur_off, (unsigned long long)st);
@@ -785,8 +787,8 @@ static int cmd_patch_el3(const hisispi_args_t *args) {
 
     /*
      * Patch the in-memory working copy (flash is never touched here) so we can
-     * validate every FIP and compute the exact number of changed 4 KiB sectors
-     * even in --dry-run mode.
+     * validate every FIP and compute the exact number of changed 64 KiB erase
+     * blocks even in --dry-run mode.
      */
     int patch_rc = patch_bl_scan_and_patch(work_buf, (size_t)length, false, &report);
     if (report.fips_found > 0) {
@@ -798,29 +800,29 @@ static int cmd_patch_el3(const hisispi_args_t *args) {
         goto cleanup;
     }
 
-    uint64_t changed_sectors = 0;
-    for (uint64_t rel = 0; rel < length; rel += HISISPI_SECTOR_SIZE) {
-        if (memcmp(orig_buf + rel, work_buf + rel, HISISPI_SECTOR_SIZE) != 0) {
-            changed_sectors++;
-            log_verbose("[hisispi] Sector 0x%llx will be modified\n",
+    uint64_t changed_blocks = 0;
+    for (uint64_t rel = 0; rel < length; rel += HISISPI_ERASE_BLOCK_SIZE) {
+        if (memcmp(orig_buf + rel, work_buf + rel, HISISPI_ERASE_BLOCK_SIZE) != 0) {
+            changed_blocks++;
+            log_verbose("[hisispi] 64 KiB block 0x%llx will be modified\n",
                         (unsigned long long)(offset + rel));
         }
     }
 
-    uint64_t total_sectors = length / HISISPI_SECTOR_SIZE;
-    log_info("[hisispi] Changed 4 KiB sectors: %llu / %llu\n",
-             (unsigned long long)changed_sectors,
-             (unsigned long long)total_sectors);
+    uint64_t total_blocks = length / HISISPI_ERASE_BLOCK_SIZE;
+    log_info("[hisispi] Changed 64 KiB erase blocks: %llu / %llu\n",
+             (unsigned long long)changed_blocks,
+             (unsigned long long)total_blocks);
 
     if (args->dry_run) {
-        log_ok("[hisispi] DRY-RUN complete: %zu FIP(s) patchable, %llu sector(s) would change (flash untouched)\n",
-               report.fips_found, (unsigned long long)changed_sectors);
+        log_ok("[hisispi] DRY-RUN complete: %zu FIP(s) patchable, %llu x 64 KiB block(s) would change (flash untouched)\n",
+               report.fips_found, (unsigned long long)changed_blocks);
         ret = 0;
         goto cleanup;
     }
 
-    if (changed_sectors == 0) {
-        log_warn("[hisispi] No sectors changed; nothing to write to flash.\n");
+    if (changed_blocks == 0) {
+        log_warn("[hisispi] No blocks changed; nothing to write to flash.\n");
         ret = 0;
         goto cleanup;
     }
@@ -831,9 +833,9 @@ static int cmd_patch_el3(const hisispi_args_t *args) {
              (unsigned long long)(offset + length),
              (unsigned long long)length);
     log_warn("  FIPs to patch  : %zu\n", report.fips_found);
-    log_warn("  Sectors to write: %llu / %llu (4 KiB sectors)\n",
-             (unsigned long long)changed_sectors,
-             (unsigned long long)total_sectors);
+    log_warn("  Blocks to write: %llu / %llu (64 KiB erase blocks)\n",
+             (unsigned long long)changed_blocks,
+             (unsigned long long)total_blocks);
     log_warn("  Backup file    : %s\n",
              (args->backup_path != NULL) ? args->backup_path : "(NONE - strongly recommended!)");
     log_warn("  Power loss or corruption during EL3 patching can BRICK this board!\n");
@@ -853,43 +855,43 @@ static int cmd_patch_el3(const hisispi_args_t *args) {
         log_ok("[hisispi] Backup saved to '%s'\n", args->backup_path);
     }
 
-    verify_buf = (uint8_t *)pool_alloc(HISISPI_SECTOR_SIZE);
+    verify_buf = (uint8_t *)pool_alloc(HISISPI_ERASE_BLOCK_SIZE);
     if (verify_buf == NULL) {
         log_error("[hisispi] Error: out of memory allocating verify buffer\n");
         goto cleanup;
     }
 
-    log_info("[hisispi] Writing %llu changed sector(s) to SPI NOR...\n",
-             (unsigned long long)changed_sectors);
-    for (uint64_t rel = 0; rel < length; rel += HISISPI_SECTOR_SIZE) {
-        if (memcmp(orig_buf + rel, work_buf + rel, HISISPI_SECTOR_SIZE) == 0) {
+    log_info("[hisispi] Writing %llu changed 64 KiB block(s) to SPI NOR...\n",
+             (unsigned long long)changed_blocks);
+    for (uint64_t rel = 0; rel < length; rel += HISISPI_ERASE_BLOCK_SIZE) {
+        if (memcmp(orig_buf + rel, work_buf + rel, HISISPI_ERASE_BLOCK_SIZE) == 0) {
             continue;
         }
         uint32_t cur_off = (uint32_t)(offset + rel);
-        efi_status_t st = norp->EraseWrite(norp, cur_off, work_buf + rel, HISISPI_SECTOR_SIZE);
+        efi_status_t st = norp->EraseWrite(norp, cur_off, work_buf + rel, HISISPI_ERASE_BLOCK_SIZE);
         if (EFI_ERROR(st)) {
             log_error("[hisispi] CRITICAL: EraseWrite failed at offset 0x%x: status=0x%016llx\n",
                       cur_off, (unsigned long long)st);
             goto cleanup;
         }
-        log_verbose("[hisispi] Patched sector at 0x%x\n", cur_off);
+        log_verbose("[hisispi] Patched 64 KiB block at 0x%x\n", cur_off);
     }
 
-    log_info("[hisispi] Performing mandatory read-back verification of %llu written sector(s)...\n",
-             (unsigned long long)changed_sectors);
-    for (uint64_t rel = 0; rel < length; rel += HISISPI_SECTOR_SIZE) {
-        if (memcmp(orig_buf + rel, work_buf + rel, HISISPI_SECTOR_SIZE) == 0) {
+    log_info("[hisispi] Performing mandatory read-back verification of %llu written block(s)...\n",
+             (unsigned long long)changed_blocks);
+    for (uint64_t rel = 0; rel < length; rel += HISISPI_ERASE_BLOCK_SIZE) {
+        if (memcmp(orig_buf + rel, work_buf + rel, HISISPI_ERASE_BLOCK_SIZE) == 0) {
             continue;
         }
         uint32_t cur_off = (uint32_t)(offset + rel);
-        efi_status_t st = norp->Read(norp, cur_off, verify_buf, HISISPI_SECTOR_SIZE);
+        efi_status_t st = norp->Read(norp, cur_off, verify_buf, HISISPI_ERASE_BLOCK_SIZE);
         if (EFI_ERROR(st)) {
             log_error("[hisispi] CRITICAL: read-back failed at offset 0x%x: status=0x%016llx\n",
                       cur_off, (unsigned long long)st);
             goto cleanup;
         }
-        if (memcmp(verify_buf, work_buf + rel, HISISPI_SECTOR_SIZE) != 0) {
-            for (uint32_t i = 0; i < HISISPI_SECTOR_SIZE; i++) {
+        if (memcmp(verify_buf, work_buf + rel, HISISPI_ERASE_BLOCK_SIZE) != 0) {
+            for (uint32_t i = 0; i < HISISPI_ERASE_BLOCK_SIZE; i++) {
                 if (verify_buf[i] != work_buf[rel + i]) {
                     log_error("[hisispi] CRITICAL READ-BACK VERIFY FAILURE at flash offset 0x%llx: "
                               "expected 0x%02x, actual 0x%02x! DO NOT REBOOT before restoring backup!\n",
@@ -902,8 +904,8 @@ static int cmd_patch_el3(const hisispi_args_t *args) {
         }
     }
 
-    log_ok("[hisispi] EL3 patch applied and verified (%zu FIP(s), %llu sector(s) updated)\n",
-           report.fips_found, (unsigned long long)changed_sectors);
+    log_ok("[hisispi] EL3 patch applied and verified (%zu FIP(s), %llu x 64 KiB block(s) updated)\n",
+           report.fips_found, (unsigned long long)changed_blocks);
     ret = 0;
 
 cleanup:
