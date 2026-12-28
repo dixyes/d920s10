@@ -1,6 +1,7 @@
 BUILD_DIR = build
 EFI_BUILD_DIR = $(BUILD_DIR)/efi
 GEN_DIR = $(BUILD_DIR)/gen
+TEST_BUILD_DIR = $(BUILD_DIR)/test-aa64
 
 THIRD_PARTY_DIR = third_party
 POSIX_UEFI_PATH = $(THIRD_PARTY_DIR)/posix-uefi
@@ -14,6 +15,8 @@ TLSF_PATH = $(THIRD_PARTY_DIR)/tlsf
 CC = clang
 AR = llvm-ar
 HOST_CC = clang
+TEST_CC = clang --target=aarch64-linux-gnu
+QEMU_AA64 ?= qemu-aarch64
 
 PLATFORM_CFLAGS = \
 	-target arm64-unknown-windows \
@@ -48,6 +51,17 @@ HOST_CFLAGS = \
 	-Wall \
 	-Wextra \
 	-Werror
+
+TEST_CFLAGS = \
+	-static \
+	-DUNIT_TEST \
+	-std=c11 \
+	-O2 \
+	-Wall \
+	-Wextra \
+	-Werror \
+	-Iinclude \
+	-Itests
 
 PLATFORM_LDFLAGS = \
 	-target arm64-unknown-windows \
@@ -91,7 +105,7 @@ TABLESFIX_MODS = tablesfix dsdt_fix hob aml uacpi_kernel
 TABLESFIX_OBJS = $(addprefix $(EFI_BUILD_DIR)/app/,$(addsuffix .o,$(TABLESFIX_MODS)))
 READNOR_OBJ = $(EFI_BUILD_DIR)/app/readnor.o
 
-.PHONY: all posix-uefi uacpi check-patch-bl-uefi clean
+.PHONY: all posix-uefi uacpi check-patch-bl-uefi test clean
 all: tablesfix.efi readnor.efi
 
 ifeq ($(wildcard $(POSIX_DIR)/uefi.h),)
@@ -155,6 +169,39 @@ patch_bl: patch_bl.c
 
 check-patch-bl-uefi: patch_bl.c definitions.h $(POSIX_DIR)/uefi.h
 	$(CC) $(CFLAGS) -DIN_UEFI -Wextra -Werror -fsyntax-only $<
+
+TEST_MOCK_OBJ = $(TEST_BUILD_DIR)/mock_uefi.o
+TEST_BINS = \
+	$(TEST_BUILD_DIR)/test_cli \
+	$(TEST_BUILD_DIR)/test_aml \
+	$(TEST_BUILD_DIR)/test_smbios \
+	$(TEST_BUILD_DIR)/test_hob
+
+$(TEST_MOCK_OBJ): tests/mock_uefi.c tests/mock_uefi.h $(wildcard include/uefi/*.h)
+	@mkdir -p $(dir $@)
+	$(TEST_CC) $(TEST_CFLAGS) -c $< -o $@
+
+$(TEST_BUILD_DIR)/test_cli: tests/test_cli.c src/common/cli.c src/common/log.c include/common/cli.h include/common/log.h tests/test_framework.h
+	@mkdir -p $(dir $@)
+	$(TEST_CC) $(TEST_CFLAGS) tests/test_cli.c src/common/cli.c src/common/log.c -o $@
+
+$(TEST_BUILD_DIR)/test_aml: tests/test_aml.c src/acpi/aml.c src/acpi/ssdt_builder.c include/acpi/aml.h include/acpi/ssdt_builder.h tests/test_framework.h
+	@mkdir -p $(dir $@)
+	$(TEST_CC) $(TEST_CFLAGS) tests/test_aml.c src/acpi/aml.c src/acpi/ssdt_builder.c -o $@
+
+$(TEST_BUILD_DIR)/test_smbios: tests/test_smbios.c src/uefi/smbios.c src/common/log.c $(TEST_MOCK_OBJ) include/uefi/uefi_helpers.h tests/test_framework.h
+	@mkdir -p $(dir $@)
+	$(TEST_CC) $(TEST_CFLAGS) tests/test_smbios.c src/uefi/smbios.c src/common/log.c $(TEST_MOCK_OBJ) -o $@
+
+$(TEST_BUILD_DIR)/test_hob: tests/test_hob.c src/uefi/hob.c src/common/log.c $(TEST_MOCK_OBJ) include/uefi/uefi_helpers.h include/hi1620/hob_ddrc.h tests/test_framework.h
+	@mkdir -p $(dir $@)
+	$(TEST_CC) $(TEST_CFLAGS) tests/test_hob.c src/uefi/hob.c src/common/log.c $(TEST_MOCK_OBJ) -o $@
+
+test: $(TEST_BINS)
+	@set -e; \
+	for t in $(TEST_BINS); do \
+		$(QEMU_AA64) "$$t"; \
+	done
 
 clean:
 	rm -rf $(BUILD_DIR) *.o *.efi *.pdb patch_bl licenses.c

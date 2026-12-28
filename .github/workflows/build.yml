@@ -29,6 +29,10 @@ jobs:
           make patch_bl
           make check-patch-bl-uefi
 
+      - name: Run ARM64 unit tests
+        run: |
+          make -j"$(nproc)" test
+
       - name: Upload artifacts
         uses: actions/upload-artifact@v7
         with:
