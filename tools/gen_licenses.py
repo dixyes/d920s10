@@ -46,13 +46,13 @@ def main() -> int:
         raise SystemExit(f"usage: {sys.argv[0]} <output-licenses.c>")
 
     out_path = Path(sys.argv[1])
-    root = Path(__file__).resolve().parent
+    root = Path(__file__).resolve().parent.parent
 
     entries = [
         ("license_d920s10", "d920s10 (GPL-3.0-or-later)", (root / "LICENSE").read_bytes()),
-        ("license_posix_uefi", "posix-uefi (MIT)", (root / "posix-uefi" / "LICENSE").read_bytes()),
-        ("license_uacpi", "uACPI (MIT)", (root / "uACPI" / "LICENSE").read_bytes()),
-        ("license_tlsf", "TLSF (BSD-3-Clause)", extract_tlsf_license(root / "tlsf.h")),
+        ("license_posix_uefi", "posix-uefi (MIT)", (root / "third_party" / "posix-uefi" / "LICENSE").read_bytes()),
+        ("license_uacpi", "uACPI (MIT)", (root / "third_party" / "uACPI" / "LICENSE").read_bytes()),
+        ("license_tlsf", "TLSF (BSD-3-Clause)", extract_tlsf_license(root / "third_party" / "tlsf" / "tlsf.h")),
     ]
 
     parts = [
@@ -88,6 +88,7 @@ def main() -> int:
         "}\n"
     )
 
+    out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text("".join(parts), encoding="utf-8")
     return 0
 
