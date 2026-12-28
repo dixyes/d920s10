@@ -21,11 +21,13 @@ jobs:
       - name: Install toolchain
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang lld llvm
+          sudo apt-get install -y clang lld llvm gcc-aarch64-linux-gnu qemu-user
 
-      - name: Build UEFI targets
+      - name: Build UEFI and host targets
         run: |
-          make
+          make -j"$(nproc)"
+          make patch_bl
+          make check-patch-bl-uefi
 
       - name: Upload artifacts
         uses: actions/upload-artifact@v7
@@ -34,7 +36,7 @@ jobs:
           path: |
             *.efi
             *.pdb
-            *.o
+            build/efi/**/*.o
 
       - name: Create release
         if: github.ref_type == 'tag'
@@ -42,4 +44,4 @@ jobs:
         with:
           files: |
             *.efi
-            *.pdb 
+            *.pdb
