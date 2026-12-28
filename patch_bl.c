@@ -14,8 +14,11 @@
 #define yprintf(...) do { fprintf(stderr, "\033[1;33m"); fprintf(stderr, __VA_ARGS__); fprintf(stderr, "\033[0m"); } while (0)
 #define gprintf(...) do { fprintf(stdout, "\033[1;32m"); fprintf(stdout, __VA_ARGS__); fprintf(stdout, "\033[0m"); } while (0)
 #else
-#include "definitions.h"
+#include "uefi/uefi_env.h"
+#include "common/log.h"
 #include <stdbool.h>
+#define yprintf(...) log_warn(__VA_ARGS__)
+#define gprintf(...) log_ok(__VA_ARGS__)
 #endif
 
 #define FIP_MAGIC 0x12345678AA640001ULL

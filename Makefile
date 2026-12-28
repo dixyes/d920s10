@@ -30,21 +30,24 @@ OPTIMIZE_CFLAGS = \
 	-fno-stack-protector \
 	-fomit-frame-pointer
 
-LINT_CFLAGS = \
-	-Wall
-
 UACPI_DEFS = \
+	-DUACPI_OVERRIDE_TYPES \
 	-DUACPI_REDUCED_HARDWARE \
 	-DUACPI_KERNEL_INITIALIZATION
 
-INCLUDES = \
-	-I. \
-	-I$(POSIX_DIR) \
-	-I$(SHIMS_PATH) \
+COMMON_INCLUDES = \
+	-Iinclude \
+	-Isrc/acpi \
 	-I$(UACPI_PATH)/include \
 	-I$(TLSF_PATH)
 
-CFLAGS = $(PLATFORM_CFLAGS) $(OPTIMIZE_CFLAGS) $(LINT_CFLAGS) $(INCLUDES) $(UACPI_DEFS)
+UEFI_INCLUDES = \
+	$(COMMON_INCLUDES) \
+	-I$(POSIX_DIR) \
+	-I$(SHIMS_PATH)
+
+APP_CFLAGS = $(PLATFORM_CFLAGS) $(OPTIMIZE_CFLAGS) -std=c11 -Wall -Wextra -Werror -DIN_UEFI $(UEFI_INCLUDES) $(UACPI_DEFS)
+THIRD_PARTY_CFLAGS = $(PLATFORM_CFLAGS) $(OPTIMIZE_CFLAGS) -Wall -DIN_UEFI $(UEFI_INCLUDES) $(UACPI_DEFS)
 
 HOST_CFLAGS = \
 	-std=c11 \
@@ -61,7 +64,22 @@ TEST_CFLAGS = \
 	-Wextra \
 	-Werror \
 	-Iinclude \
-	-Itests
+	-Isrc/acpi \
+	-Itests \
+	-I$(UACPI_PATH)/include \
+	-I$(TLSF_PATH) \
+	$(UACPI_DEFS)
+
+TEST_THIRD_PARTY_CFLAGS = \
+	-static \
+	-DUNIT_TEST \
+	-O2 \
+	-Wall \
+	-Iinclude \
+	-Isrc/acpi \
+	-I$(UACPI_PATH)/include \
+	-I$(TLSF_PATH) \
+	$(UACPI_DEFS)
 
 PLATFORM_LDFLAGS = \
 	-target arm64-unknown-windows \
@@ -87,9 +105,9 @@ POSIX_CRT = $(EFI_BUILD_DIR)/posix-uefi/crt_aarch64.o
 POSIX_LIB = $(EFI_BUILD_DIR)/posix-uefi/libuefi.a
 POSIX_DEPS = $(POSIX_CRT) $(POSIX_LIB)
 
-POSIX_CFLAGS = $(PLATFORM_CFLAGS) $(OPTIMIZE_CFLAGS) $(LINT_CFLAGS) \
+POSIX_CFLAGS = $(PLATFORM_CFLAGS) $(OPTIMIZE_CFLAGS) -Wall \
 	-Wno-builtin-requires-header -Wno-incompatible-library-redeclaration \
-	-I. -I$(POSIX_DIR) -I$(SHIMS_PATH)
+	-I$(POSIX_DIR) -I$(SHIMS_PATH)
 
 UACPI_MODS = \
 	tables uacpi utilities shareable interpreter opcodes namespace types \
@@ -101,12 +119,33 @@ TLSF_OBJ = $(EFI_BUILD_DIR)/tlsf/tlsf.o
 LICENSES_SRC = $(GEN_DIR)/licenses.c
 LICENSES_OBJ = $(EFI_BUILD_DIR)/gen/licenses.o
 
-TABLESFIX_MODS = tablesfix dsdt_fix hob aml uacpi_kernel
-TABLESFIX_OBJS = $(addprefix $(EFI_BUILD_DIR)/app/,$(addsuffix .o,$(TABLESFIX_MODS)))
+ACPIFIX_SRCS = \
+	src/common/cli.c \
+	src/common/log.c \
+	src/uefi/hob.c \
+	src/uefi/smbios.c \
+	src/uefi/memmap.c \
+	src/acpi/aml.c \
+	src/acpi/ssdt_builder.c \
+	src/acpi/uacpi_kernel.c \
+	src/core/context.c \
+	src/core/pipeline.c \
+	src/core/registry.c \
+	src/core/chainload.c \
+	src/core/main.c \
+	src/fixes/fix_gop.c \
+	src/fixes/fix_memmap.c \
+	src/fixes/fix_pcct.c \
+	src/fixes/fix_serial_tables.c \
+	src/fixes/fix_dsdt_missing_hid.c \
+	src/fixes/fix_hi1620_ddrc.c \
+	src/fixes/fix_ssdt_commit.c
+ACPIFIX_OBJS = $(addprefix $(EFI_BUILD_DIR)/,$(ACPIFIX_SRCS:.c=.o))
+
 READNOR_OBJ = $(EFI_BUILD_DIR)/app/readnor.o
 
 .PHONY: all posix-uefi uacpi check-patch-bl-uefi test clean
-all: tablesfix.efi readnor.efi
+all: acpifix.efi readnor.efi
 
 ifeq ($(wildcard $(POSIX_DIR)/uefi.h),)
 $(POSIX_DEPS):
@@ -138,28 +177,32 @@ else
 uacpi: $(UACPI_OBJS)
 	@:
 
-$(EFI_BUILD_DIR)/uACPI/%.o: $(UACPI_PATH)/source/%.c uacpi_types.h $(POSIX_DIR)/uefi.h
+$(EFI_BUILD_DIR)/uACPI/%.o: $(UACPI_PATH)/source/%.c src/acpi/uacpi_types.h $(POSIX_DIR)/uefi.h
 	@mkdir -p $(dir $@)
-	$(CC) $(CFLAGS) -c $< -o $@
+	$(CC) $(THIRD_PARTY_CFLAGS) -c $< -o $@
 endif
 
 $(TLSF_OBJ): $(TLSF_PATH)/tlsf.c $(TLSF_PATH)/tlsf.h
 	@mkdir -p $(dir $@)
-	$(CC) $(CFLAGS) -c $< -o $@
+	$(CC) $(THIRD_PARTY_CFLAGS) -c $< -o $@
 
 $(LICENSES_SRC): LICENSE $(POSIX_UEFI_PATH)/LICENSE $(UACPI_PATH)/LICENSE $(TLSF_PATH)/tlsf.h tools/gen_licenses.py
 	python3 tools/gen_licenses.py $@
 
-$(LICENSES_OBJ): $(LICENSES_SRC) definitions.h
+$(LICENSES_OBJ): $(LICENSES_SRC) include/core/licenses.h
 	@mkdir -p $(dir $@)
-	$(CC) $(CFLAGS) -c $< -o $@
+	$(CC) $(APP_CFLAGS) -c $< -o $@
 
-$(EFI_BUILD_DIR)/app/%.o: %.c definitions.h
+$(EFI_BUILD_DIR)/src/%.o: src/%.c $(POSIX_DIR)/uefi.h
 	@mkdir -p $(dir $@)
-	$(CC) $(CFLAGS) -c $< -o $@
+	$(CC) $(APP_CFLAGS) -c $< -o $@
 
-tablesfix.efi: $(TABLESFIX_OBJS) $(TLSF_OBJ) $(LICENSES_OBJ) $(POSIX_CRT) $(UACPI_OBJS) $(POSIX_LIB)
-	$(CC) $(LDFLAGS) $(TABLESFIX_OBJS) $(TLSF_OBJ) $(LICENSES_OBJ) $(POSIX_CRT) $(UACPI_OBJS) $(POSIX_LIB) -o $@
+$(READNOR_OBJ): readnor.c $(POSIX_DIR)/uefi.h
+	@mkdir -p $(dir $@)
+	$(CC) $(THIRD_PARTY_CFLAGS) -c $< -o $@
+
+acpifix.efi: $(ACPIFIX_OBJS) $(TLSF_OBJ) $(LICENSES_OBJ) $(POSIX_CRT) $(UACPI_OBJS) $(POSIX_LIB)
+	$(CC) $(LDFLAGS) $(ACPIFIX_OBJS) $(TLSF_OBJ) $(LICENSES_OBJ) $(POSIX_CRT) $(UACPI_OBJS) $(POSIX_LIB) -o $@
 
 readnor.efi: $(READNOR_OBJ) $(POSIX_CRT) $(POSIX_LIB)
 	$(CC) $(LDFLAGS) $(READNOR_OBJ) $(POSIX_CRT) $(POSIX_LIB) -o $@
@@ -167,19 +210,41 @@ readnor.efi: $(READNOR_OBJ) $(POSIX_CRT) $(POSIX_LIB)
 patch_bl: patch_bl.c
 	$(HOST_CC) $(HOST_CFLAGS) -o $@ $<
 
-check-patch-bl-uefi: patch_bl.c definitions.h $(POSIX_DIR)/uefi.h
-	$(CC) $(CFLAGS) -DIN_UEFI -Wextra -Werror -fsyntax-only $<
+check-patch-bl-uefi: patch_bl.c include/uefi/uefi_env.h include/common/log.h $(POSIX_DIR)/uefi.h
+	$(CC) $(APP_CFLAGS) -fsyntax-only $<
 
+# ARM64 unit tests (executed under qemu-aarch64)
 TEST_MOCK_OBJ = $(TEST_BUILD_DIR)/mock_uefi.o
+TEST_TLSF_OBJ = $(TEST_BUILD_DIR)/tlsf/tlsf.o
+TEST_UACPI_OBJS = $(addprefix $(TEST_BUILD_DIR)/uACPI/,$(addsuffix .o,$(UACPI_MODS)))
+TEST_UACPI_LIB = $(TEST_BUILD_DIR)/libuacpi_test.a
+
 TEST_BINS = \
 	$(TEST_BUILD_DIR)/test_cli \
 	$(TEST_BUILD_DIR)/test_aml \
 	$(TEST_BUILD_DIR)/test_smbios \
-	$(TEST_BUILD_DIR)/test_hob
+	$(TEST_BUILD_DIR)/test_hob \
+	$(TEST_BUILD_DIR)/test_pipeline \
+	$(TEST_BUILD_DIR)/test_memmap \
+	$(TEST_BUILD_DIR)/test_acpi_fixes \
+	$(TEST_BUILD_DIR)/test_dsdt_ssdt
 
 $(TEST_MOCK_OBJ): tests/mock_uefi.c tests/mock_uefi.h $(wildcard include/uefi/*.h)
 	@mkdir -p $(dir $@)
 	$(TEST_CC) $(TEST_CFLAGS) -c $< -o $@
+
+$(TEST_TLSF_OBJ): $(TLSF_PATH)/tlsf.c $(TLSF_PATH)/tlsf.h
+	@mkdir -p $(dir $@)
+	$(TEST_CC) $(TEST_THIRD_PARTY_CFLAGS) -c $< -o $@
+
+$(TEST_BUILD_DIR)/uACPI/%.o: $(UACPI_PATH)/source/%.c src/acpi/uacpi_types.h
+	@mkdir -p $(dir $@)
+	$(TEST_CC) $(TEST_THIRD_PARTY_CFLAGS) -c $< -o $@
+
+$(TEST_UACPI_LIB): $(TEST_UACPI_OBJS) $(TEST_TLSF_OBJ)
+	@mkdir -p $(dir $@)
+	rm -f $@
+	$(AR) rcs $@ $(TEST_UACPI_OBJS) $(TEST_TLSF_OBJ)
 
 $(TEST_BUILD_DIR)/test_cli: tests/test_cli.c src/common/cli.c src/common/log.c include/common/cli.h include/common/log.h tests/test_framework.h
 	@mkdir -p $(dir $@)
@@ -196,6 +261,22 @@ $(TEST_BUILD_DIR)/test_smbios: tests/test_smbios.c src/uefi/smbios.c src/common/
 $(TEST_BUILD_DIR)/test_hob: tests/test_hob.c src/uefi/hob.c src/common/log.c $(TEST_MOCK_OBJ) include/uefi/uefi_helpers.h include/hi1620/hob_ddrc.h tests/test_framework.h
 	@mkdir -p $(dir $@)
 	$(TEST_CC) $(TEST_CFLAGS) tests/test_hob.c src/uefi/hob.c src/common/log.c $(TEST_MOCK_OBJ) -o $@
+
+$(TEST_BUILD_DIR)/test_pipeline: tests/test_pipeline.c src/core/context.c src/core/pipeline.c src/core/chainload.c src/common/cli.c src/common/log.c src/uefi/hob.c src/uefi/smbios.c src/acpi/aml.c src/acpi/ssdt_builder.c $(TEST_MOCK_OBJ) tests/test_framework.h
+	@mkdir -p $(dir $@)
+	$(TEST_CC) $(TEST_CFLAGS) tests/test_pipeline.c src/core/context.c src/core/pipeline.c src/core/chainload.c src/common/cli.c src/common/log.c src/uefi/hob.c src/uefi/smbios.c src/acpi/aml.c src/acpi/ssdt_builder.c $(TEST_MOCK_OBJ) -o $@
+
+$(TEST_BUILD_DIR)/test_memmap: tests/test_memmap.c src/fixes/fix_memmap.c src/uefi/memmap.c src/uefi/hob.c src/common/log.c $(TEST_MOCK_OBJ) tests/test_framework.h
+	@mkdir -p $(dir $@)
+	$(TEST_CC) $(TEST_CFLAGS) tests/test_memmap.c src/fixes/fix_memmap.c src/uefi/memmap.c src/uefi/hob.c src/common/log.c $(TEST_MOCK_OBJ) -o $@
+
+$(TEST_BUILD_DIR)/test_acpi_fixes: tests/test_acpi_fixes.c src/fixes/fix_gop.c src/fixes/fix_pcct.c src/fixes/fix_serial_tables.c src/common/log.c $(TEST_MOCK_OBJ) tests/test_framework.h
+	@mkdir -p $(dir $@)
+	$(TEST_CC) $(TEST_CFLAGS) tests/test_acpi_fixes.c src/fixes/fix_gop.c src/fixes/fix_pcct.c src/fixes/fix_serial_tables.c src/common/log.c $(TEST_MOCK_OBJ) -o $@
+
+$(TEST_BUILD_DIR)/test_dsdt_ssdt: tests/test_dsdt_ssdt.c src/fixes/fix_dsdt_missing_hid.c src/fixes/fix_hi1620_ddrc.c src/fixes/fix_ssdt_commit.c src/acpi/uacpi_kernel.c src/acpi/aml.c src/acpi/ssdt_builder.c src/uefi/hob.c src/common/log.c $(TEST_MOCK_OBJ) $(TEST_UACPI_LIB) tests/test_framework.h
+	@mkdir -p $(dir $@)
+	$(TEST_CC) $(TEST_CFLAGS) tests/test_dsdt_ssdt.c src/fixes/fix_dsdt_missing_hid.c src/fixes/fix_hi1620_ddrc.c src/fixes/fix_ssdt_commit.c src/acpi/uacpi_kernel.c src/acpi/aml.c src/acpi/ssdt_builder.c src/uefi/hob.c src/common/log.c $(TEST_MOCK_OBJ) $(TEST_UACPI_LIB) -o $@
 
 test: $(TEST_BINS)
 	@set -e; \

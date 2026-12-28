@@ -3,10 +3,15 @@
 // from https://github.com/mattconte/tlsf
 // licensed under under the BSD license.
 // removed some includes for build
+#ifndef CHAR_BIT
 #define CHAR_BIT 8
+#endif
 #define assert(...) ((void)0)
 
-#include "definitions.h"
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
 
 // original
 
