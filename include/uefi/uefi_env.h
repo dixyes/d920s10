@@ -131,6 +131,10 @@ typedef struct {
 #define EFI_OPEN_PROTOCOL_BY_DRIVER           0x00000010U
 #define EFI_OPEN_PROTOCOL_EXCLUSIVE           0x00000020U
 
+#define EFI_VARIABLE_NON_VOLATILE                          0x00000001U
+#define EFI_VARIABLE_BOOTSERVICE_ACCESS                    0x00000002U
+#define EFI_VARIABLE_RUNTIME_ACCESS                        0x00000004U
+
 #define ACPI_TABLE_GUID \
     { 0xeb9d2d30, 0x2d88, 0x11d3, { 0x9a, 0x16, 0x00, 0x90, 0x27, 0x3f, 0xc1, 0x4d } }
 #define ACPI_20_TABLE_GUID \
@@ -486,6 +490,33 @@ typedef struct {
     void      *VendorTable;
 } efi_configuration_table_t;
 
+typedef efi_status_t (EFIAPI *efi_get_variable_t)(
+    wchar_t *VariableName, efi_guid_t *VendorGuid, uint32_t *Attributes,
+    uintn_t *DataSize, void *Data
+);
+typedef efi_status_t (EFIAPI *efi_set_variable_t)(
+    wchar_t *VariableName, efi_guid_t *VendorGuid, uint32_t Attributes,
+    uintn_t DataSize, void *Data
+);
+
+typedef struct {
+    efi_table_header_t Hdr;
+    void              *GetTime;
+    void              *SetTime;
+    void              *GetWakeupTime;
+    void              *SetWakeupTime;
+    void              *SetVirtualAddressMap;
+    void              *ConvertPointer;
+    efi_get_variable_t GetVariable;
+    void              *GetNextVariableName;
+    efi_set_variable_t SetVariable;
+    void              *GetNextHighMonotonicCount;
+    void              *ResetSystem;
+    void              *UpdateCapsule;
+    void              *QueryCapsuleCapabilities;
+    void              *QueryVariableInfo;
+} efi_runtime_services_t;
+
 typedef struct {
     efi_table_header_t              Hdr;
 
@@ -501,7 +532,7 @@ typedef struct {
     efi_handle_t                    ConsoleErrorHandle;
     simple_text_output_interface_t *StdErr;
 
-    void                           *RuntimeServices;
+    efi_runtime_services_t         *RuntimeServices;
     efi_boot_services_t            *BootServices;
 
     uintn_t                         NumberOfTableEntries;
@@ -510,11 +541,13 @@ typedef struct {
 
 extern efi_system_table_t          *ST;
 extern efi_boot_services_t         *BS;
+extern efi_runtime_services_t      *RT;
 extern efi_handle_t                 IM;
 extern efi_loaded_image_protocol_t *LIP;
 
 #define gST ST
 #define gBS BS
+#define gRT RT
 
 extern uint64_t arch_read_midr_el1(void);
 

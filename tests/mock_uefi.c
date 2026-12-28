@@ -10,8 +10,18 @@
 #define MOCK_MAX_ACPI_TABLES   128
 #define MOCK_MAX_SMBIOS        64
 #define MOCK_MAX_GOP_MODES     32
+#define MOCK_MAX_VARS          32
+#define MOCK_VAR_NAME_MAX      128
 #define MOCK_CONIN_CAP         1024
 #define MOCK_DEVPATH_TEXT_MAX  512
+
+typedef struct {
+    wchar_t    name[MOCK_VAR_NAME_MAX];
+    efi_guid_t guid;
+    uint32_t   attr;
+    uint8_t   *data;
+    size_t     len;
+} mock_var_entry_t;
 
 typedef struct {
     EFI_DEVICE_PATH_PROTOCOL hdr;
@@ -32,6 +42,7 @@ typedef struct {
 /* Forward declarations of mock tables */
 static efi_system_table_t          g_st;
 static efi_boot_services_t         g_bs;
+static efi_runtime_services_t      g_rt;
 static efi_loaded_image_protocol_t g_lip;
 static int                         g_im_sentinel;
 static int                         g_dev_handle_sentinel;
@@ -39,6 +50,7 @@ static int                         g_wait_for_key_sentinel;
 
 efi_system_table_t          *ST  = &g_st;
 efi_boot_services_t         *BS  = &g_bs;
+efi_runtime_services_t      *RT  = &g_rt;
 efi_handle_t                 IM  = (efi_handle_t)&g_im_sentinel;
 efi_loaded_image_protocol_t *LIP = &g_lip;
 
@@ -115,6 +127,12 @@ static EFI_DXE_SERVICES        g_dxe_services;
 static EFI_ACPI_TABLE_PROTOCOL g_acpi_table_proto;
 static EFI_ACPI_SDT_PROTOCOL   g_acpi_sdt_proto;
 static EFI_SMBIOS_PROTOCOL     g_smbios_proto;
+
+/* UEFI Variable store */
+static mock_var_entry_t g_vars[MOCK_MAX_VARS];
+static size_t           g_var_count = 0;
+static bool             g_var_fail_write = false;
+static size_t           g_var_write_count = 0;
 
 static bool guid_eq(const efi_guid_t *a, const efi_guid_t *b) {
     return a != NULL && b != NULL && memcmp(a, b, sizeof(efi_guid_t)) == 0;
@@ -1156,6 +1174,216 @@ void mock_chainload_set_fail_load(bool fail) {
     g_chainload_fail_load = fail;
 }
 
+/* --- UEFI Runtime Services Variable store --- */
+
+static bool var_name_eq(const wchar_t *a, const wchar_t *b) {
+    if (a == NULL || b == NULL) {
+        return false;
+    }
+    size_t i = 0;
+    while (a[i] != 0 && b[i] != 0) {
+        if (a[i] != b[i]) {
+            return false;
+        }
+        i++;
+    }
+    return a[i] == 0 && b[i] == 0;
+}
+
+static bool var_name_fits(const wchar_t *src, size_t max_chars) {
+    if (src == NULL || src[0] == 0 || max_chars < 2U) {
+        return false;
+    }
+    for (size_t i = 0; i < max_chars; i++) {
+        if (src[i] == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static size_t var_name_copy(wchar_t *dst, size_t dst_cap, const wchar_t *src) {
+    size_t i = 0;
+    while (i + 1U < dst_cap && src[i] != 0) {
+        dst[i] = src[i];
+        i++;
+    }
+    if (dst_cap > 0) {
+        dst[i] = 0;
+    }
+    return i;
+}
+
+void mock_var_clear(void) {
+    for (size_t i = 0; i < g_var_count; i++) {
+        free(g_vars[i].data);
+        g_vars[i].data = NULL;
+    }
+    g_var_count = 0;
+    g_var_fail_write = false;
+    g_var_write_count = 0;
+}
+
+static efi_status_t mock_var_store_set(
+    const wchar_t *name,
+    const efi_guid_t *guid,
+    uint32_t attr,
+    const void *data,
+    size_t len
+) {
+    if (!var_name_fits(name, MOCK_VAR_NAME_MAX) || guid == NULL) {
+        return EFI_INVALID_PARAMETER;
+    }
+
+    size_t idx = g_var_count;
+    for (size_t i = 0; i < g_var_count; i++) {
+        if (var_name_eq(g_vars[i].name, name) && guid_eq(&g_vars[i].guid, guid)) {
+            idx = i;
+            break;
+        }
+    }
+
+    if (len == 0) {
+        if (idx < g_var_count) {
+            free(g_vars[idx].data);
+            g_vars[idx] = g_vars[g_var_count - 1];
+            g_vars[g_var_count - 1].data = NULL;
+            g_var_count--;
+            return EFI_SUCCESS;
+        }
+        return EFI_NOT_FOUND;
+    }
+
+    if (data == NULL) {
+        return EFI_INVALID_PARAMETER;
+    }
+
+    if (idx == g_var_count && g_var_count >= MOCK_MAX_VARS) {
+        return EFI_OUT_OF_RESOURCES;
+    }
+
+    uint8_t *copy = (uint8_t *)malloc(len);
+    if (copy == NULL) {
+        return EFI_OUT_OF_RESOURCES;
+    }
+    memcpy(copy, data, len);
+
+    if (idx == g_var_count) {
+        memset(&g_vars[idx], 0, sizeof(g_vars[idx]));
+        var_name_copy(g_vars[idx].name, MOCK_VAR_NAME_MAX, name);
+        g_vars[idx].guid = *guid;
+        g_var_count++;
+    } else {
+        free(g_vars[idx].data);
+    }
+
+    g_vars[idx].attr = attr;
+    g_vars[idx].data = copy;
+    g_vars[idx].len = len;
+    return EFI_SUCCESS;
+}
+
+void mock_var_set(const wchar_t *name, const efi_guid_t *guid, uint32_t attr,
+                  const void *data, size_t len) {
+    (void)mock_var_store_set(name, guid, attr, data, len);
+}
+
+bool mock_var_get(const wchar_t *name, const efi_guid_t *guid, uint32_t *out_attr,
+                  void *out_data, size_t *inout_len) {
+    if (name == NULL || guid == NULL) {
+        return false;
+    }
+    for (size_t i = 0; i < g_var_count; i++) {
+        if (var_name_eq(g_vars[i].name, name) && guid_eq(&g_vars[i].guid, guid)) {
+            if (out_attr != NULL) {
+                *out_attr = g_vars[i].attr;
+            }
+            if (inout_len != NULL) {
+                size_t cap = *inout_len;
+                *inout_len = g_vars[i].len;
+                if (out_data != NULL && cap >= g_vars[i].len) {
+                    memcpy(out_data, g_vars[i].data, g_vars[i].len);
+                }
+            }
+            return true;
+        }
+    }
+    return false;
+}
+
+void mock_var_set_fail_write(bool fail) {
+    g_var_fail_write = fail;
+}
+
+size_t mock_var_write_count(void) {
+    return g_var_write_count;
+}
+
+static efi_status_t EFIAPI mock_rt_get_variable(
+    wchar_t *variable_name,
+    efi_guid_t *vendor_guid,
+    uint32_t *attributes,
+    uintn_t *data_size,
+    void *data
+) {
+    if (variable_name == NULL || variable_name[0] == 0 ||
+        vendor_guid == NULL || data_size == NULL) {
+        return EFI_INVALID_PARAMETER;
+    }
+
+    for (size_t i = 0; i < g_var_count; i++) {
+        if (var_name_eq(g_vars[i].name, variable_name) &&
+            guid_eq(&g_vars[i].guid, vendor_guid)) {
+            if (attributes != NULL) {
+                *attributes = g_vars[i].attr;
+            }
+            if (*data_size < g_vars[i].len) {
+                *data_size = (uintn_t)g_vars[i].len;
+                return EFI_BUFFER_TOO_SMALL;
+            }
+            if (data == NULL) {
+                return EFI_INVALID_PARAMETER;
+            }
+            memcpy(data, g_vars[i].data, g_vars[i].len);
+            *data_size = (uintn_t)g_vars[i].len;
+            return EFI_SUCCESS;
+        }
+    }
+
+    return EFI_NOT_FOUND;
+}
+
+static efi_status_t EFIAPI mock_rt_set_variable(
+    wchar_t *variable_name,
+    efi_guid_t *vendor_guid,
+    uint32_t attributes,
+    uintn_t data_size,
+    void *data
+) {
+    if (variable_name == NULL || variable_name[0] == 0 || vendor_guid == NULL) {
+        return EFI_INVALID_PARAMETER;
+    }
+    if (data_size > 0 && data == NULL) {
+        return EFI_INVALID_PARAMETER;
+    }
+    if (g_var_fail_write) {
+        return EFI_DEVICE_ERROR;
+    }
+
+    /* Per UEFI Spec 8.2, Attributes == 0 or DataSize == 0 deletes the variable. */
+    efi_status_t st = mock_var_store_set(
+        variable_name,
+        vendor_guid,
+        attributes,
+        data,
+        (attributes == 0U) ? 0U : (size_t)data_size
+    );
+    if (!EFI_ERROR(st)) {
+        g_var_write_count++;
+    }
+    return st;
+}
+
 /* --- LocateProtocol / OpenProtocol --- */
 
 static efi_status_t EFIAPI mock_locate_protocol(
@@ -1295,6 +1523,9 @@ void mock_uefi_reset(void) {
     g_spi_write_count = 0;
     g_spi_erase_count = 0;
 
+    /* Reset UEFI variable store */
+    mock_var_clear();
+
     /* Reset CPU / environment */
     g_midr_el1 = 0;
     g_is_shell = false;
@@ -1417,11 +1648,17 @@ void mock_uefi_reset(void) {
     g_lip.DeviceHandle = (efi_handle_t)&g_dev_handle_sentinel;
     g_lip.FilePath = &g_boot_dev_node.hdr;
 
+    /* Reset Runtime Services */
+    memset(&g_rt, 0, sizeof(g_rt));
+    g_rt.GetVariable = mock_rt_get_variable;
+    g_rt.SetVariable = mock_rt_set_variable;
+
     /* Reset System Table */
     memset(&g_st, 0, sizeof(g_st));
     g_st.ConIn = &g_con_in;
     g_st.ConOut = &g_con_out;
     g_st.StdErr = &g_con_out;
+    g_st.RuntimeServices = &g_rt;
     g_st.BootServices = &g_bs;
     g_st.NumberOfTableEntries = 0;
     g_st.ConfigurationTable = g_config_tables;
@@ -1429,6 +1666,7 @@ void mock_uefi_reset(void) {
     /* Bind globals */
     ST = &g_st;
     BS = &g_bs;
+    RT = &g_rt;
     IM = (efi_handle_t)&g_im_sentinel;
     LIP = &g_lip;
 

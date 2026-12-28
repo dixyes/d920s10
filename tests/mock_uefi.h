@@ -64,4 +64,13 @@ const char *mock_last_loaded_path(void);
 bool mock_last_image_started(void);
 void mock_chainload_set_fail_load(bool fail);
 
+/* UEFI Runtime Services variable store helpers. */
+void mock_var_clear(void);
+void mock_var_set(const wchar_t *name, const efi_guid_t *guid, uint32_t attr,
+                  const void *data, size_t len);
+bool mock_var_get(const wchar_t *name, const efi_guid_t *guid, uint32_t *out_attr,
+                  void *out_data, size_t *inout_len);
+void mock_var_set_fail_write(bool fail);
+size_t mock_var_write_count(void);
+
 #endif /* ACPIFIX_MOCK_UEFI_H */
