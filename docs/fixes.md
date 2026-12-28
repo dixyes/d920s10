@@ -1,0 +1,34 @@
+# Supported UEFI & ACPI Fixes
+
+All fixes are registered in a flat static table and executed in ascending `(phase, priority)` order. Each fix probes runtime hardware/firmware state (`MIDR_EL1`, SMBIOS, UEFI protocols, HOBs, ACPI tables) before deciding whether to apply or skip.
+
+## Fix Modules
+
+| Name | Phase (`id`) | Priority | Scope | Summary |
+| --- | --- | --- | --- | --- |
+| `gop` | `early-display` (`10`) | `10` | Generic UEFI | Selects GOP display resolution (`auto` prefers highest 16:9/16:10 up to 4K; supports explicit `WxH` or `off`) |
+| `memmap` | `memory` (`20`) | `10` | Generic UEFI | Repairs undeclared RAM holes covering the active UEFI stack in `GetMemoryMap()` via DXE GCD services |
+| `pcct` | `acpi-tables` (`30`) | `10` | Hi1620 (`MIDR 0x481fd010`) | Uninstalls malformed firmware `PCCT` table(s) |
+| `serial-tables` | `acpi-tables` (`30`) | `20` | Hi1620 (except W510) | Installs `DBG2` and `SPCR` tables for PL011 UART0 (`0x94080000`, `DWORD` access, GIC GSI `141`) |
+| `dsdt-missing-hid` | `dsdt-collect` (`40`) | `10` | Generic ACPI | Scans DSDT via uACPI for `Device` nodes lacking both `_HID` and `_ADR` (e.g. `RTC0`, `COM1`, `COM2`) and queues synthetic `DIXYxxxx` `_HID` overrides |
+| `hi1620-ddrc` | `dsdt-collect` (`40`) | `20` | Hi1620 (`MIDR 0x481fd010`) | Reads the Hi1620 memory map HOB to find online DDR channels and disables offline `HISI0233` DDRC devices via `Name(_STA, Zero)` |
+| `ssdt-commit` | `dsdt-commit` (`50`) | `10` | Generic ACPI | Serializes all queued DSDT overrides into a single deduplicated `SSDT`, installs it via `EFI_ACPI_TABLE_PROTOCOL`, and releases uACPI + its TLSF arena |
+
+## Details & Board Quirks
+
+### `memmap` (Undeclared RAM Hole)
+Some OEM firmwares (notably D920L11 Byosoft BIOS) emit overlapping PEI `EFI_RESOURCE_SYSTEM_MEMORY` HOBs that cause `DxeCore` to reject a lower RAM window from GCD, leaving the active UEFI stack and page tables outside `GetMemoryMap()`.
+- `memmap` only acts when the current stack address is missing from `GetMemoryMap()` and the enclosing gap is fully backed by an `EFI_RESOURCE_SYSTEM_MEMORY` HOB.
+- It walks every GCD descriptor covering the gap, repairs each `EfiGcdMemoryTypeNonExistent` sub-range under `TPL_NOTIFY` (`FreeMemorySpace` if owned -> `AddMemorySpace` -> `AllocatePages(AllocateAddress, EfiBootServicesData)`), and re-reads `GetMemoryMap()` to verify coverage.
+
+### `pcct`
+Uninstalls all `PCCT` tables present on Hi1620 regardless of CPU count; malformed firmware `PCCT` tables crash Windows ACPI initialization.
+
+### `serial-tables`
+- Installs `DBG2` and `SPCR` if absent, using `DWORD` (`AccessSize = 3`) for Hi1620 PL011 MMIO registers at `0x94080000`.
+- Automatically skipped on W510 (`SMBIOS` product containing `W510` or `PGU-WBY0`), where serial tables cause issues.
+
+### `dsdt-missing-hid` & `hi1620-ddrc` (`ssdt-commit`)
+- Both collectors share a single lazily initialized uACPI namespace and a single `ssdt_builder_t`, emitting one combined `SSDT` with deduplicated `If (Zero) { External(...) }` declarations.
+- Before queuing `Name(_STA, Zero)` for an offline `HISI0233` DDRC, `hi1620-ddrc` checks whether the device node already defines a `_STA` child object in the DSDT; if a non-zero `_STA` already exists, it logs a warning and skips overriding that node to prevent `AE_ALREADY_EXISTS` namespace load errors.
+- Disabling offline DDRCs prevents Linux `hisi_ddrc_pmu` hangs (equivalent to `initcall_blacklist=hisi_ddrc_pmu_module_init`) and avoids probing unpopulated controllers.

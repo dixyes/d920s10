@@ -1,56 +1,36 @@
-# ACPI fix for D920S10 Windows/Linux boot
+# acpifix (d920s10)
 
-## Usage
+ARM64 UEFI firmware and ACPI fix framework with built-in fixes and SPI/BL31 tools for Huawei Hi1620 / Kunpeng 920 boards (D920S10, TK620/TK630, D920L11, PT620, W510).
 
-Works with D920S10/THTF TK620/W510 firmware, should also work for other 1-way hi1620 systems (D920L11 maybe)
+## Quick Start
 
-```
-Shell> .\tablesfix.efi
-```
-
-or save it to EFI\BOOT\bootaa64.efi to chainload
-
-## Build
+### Build & Test
 
 ```bash
-git clone --recursive (this repo) d920s10
+git clone --recursive <repo-url> d920s10
 cd d920s10
-make
+make -j"$(nproc)"           # builds acpifix.efi and hisispi.efi
+make patch_bl               # builds host BL31 MPAM patcher
+make -j"$(nproc)" test      # runs ARM64 unit tests via qemu-aarch64
 ```
 
-## Internal
+### Basic Usage
 
-`posix-uefi` is a modified fork of bzt's posix-uefi (its `printf` buffer is off
-the stack; the upstream one overflows it). Its own makefile is not used: that
-one picks the host's include paths, and the host's `<stdint.h>` makes
-`uintptr_t` 32 bits wide. The Makefile compiles the ten sources this target
-needs itself, into `posix-uefi/libuefi.a`.
-
-## Details
-
-0. Added DBG2 and SPCR for debug
-1. PCCT table is corrupt, removed
-2. RTC0 missing _HID, patched with ssdt
-3. Offline DDRCs make linux hisi_pmu stuck (can be disabled by kernel param `initcall_blacklist=hisi_ddrc_pmu_module_init`), removed via ssdt
-4. I have not found any gpu with win aa64 drivers, so use gop resolution changed it
-5. When not invoked from cli, it chainloads bootmgr
-6. Run `tablesfix.efi --licenses` (or `-L`) to print embedded project and third-party licenses
-7. Repair undeclared UEFI memory map holes (e.g. D920L11 overlapping PEI HOB bug) via DXE GCD services before OS handoff
-
-## MPAM
-
-arm8.2 adds MPAM (Memory Partitioning and Monitoring) support, Hi1620 supports MPAMv1.0, but BL31 does not initialize it, so Linux kernel (since 6.13) will fail to boot very early. The patch_bl tool can patch firmware to initialize MPAM, and then OS can boot normally.
-
-**The patch is ABSOLUTELY NO WARRANTY,**
-
-**USE AT YOUR OWN RISK**
-
-```bash
-# yet only for little-endian linux
-make patch_bl
-./patch_bl programmer_dump.bin patched.bin
-# flash back patched.bin to SPI flash
+```text
+Shell> .\acpifix.efi                    # apply fixes and return to Shell
+Shell> .\acpifix.efi --dry-run          # preview applicable fixes without modifying state
+Shell> .\acpifix.efi --chainload        # apply fixes and chainload OS boot manager
+Shell> .\hisispi.efi                    # show Hi1620 SPI NOR tool usage
 ```
+
+Copy `acpifix.efi` to `EFI\BOOT\bootaa64.efi` to run fixes and automatically chainload the OS boot manager when launched directly from UEFI Boot Manager.
+
+## Documentation
+
+- [acpifix.efi CLI & Usage](docs/acpifix.md)
+- [Supported UEFI & ACPI Fixes](docs/fixes.md)
+- [Hi1620 Tools (`hisispi.efi` & `patch_bl`)](docs/hi1620-tools.md)
+- [Architecture, Build & Testing](docs/architecture.md)
 
 ## License
 
