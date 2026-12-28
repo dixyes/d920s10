@@ -32,7 +32,7 @@ typedef struct {
 } hi1620_ddrc_walker_ctx_t;
 
 static fix_probe_t hi1620_ddrc_probe(boot_context_t *ctx, const char **reason) {
-    if (ctx == NULL || (ctx->midr_el1 & HI1620_MIDR_MASK) != HI1620_MIDR_VALUE) {
+    if (!boot_context_is_hi1620(ctx)) {
         if (reason != NULL) {
             *reason = "not Hi1620";
         }

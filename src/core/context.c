@@ -3,7 +3,6 @@
 #include "acpi/uacpi_glue.h"
 #include "common/cli.h"
 #include "common/log.h"
-#include "hi1620/hob_ddrc.h"
 #include "uefi/uefi_shell.h"
 
 #include <stdio.h>
@@ -417,13 +416,6 @@ int boot_context_ensure_uacpi(boot_context_t *ctx) {
         ctx->uacpi_active = true;
     }
     return rc;
-}
-
-bool boot_context_is_hi1620(const boot_context_t *ctx) {
-    if (ctx == NULL) {
-        return false;
-    }
-    return (ctx->midr_el1 & HI1620_MIDR_MASK) == HI1620_MIDR_VALUE;
 }
 
 bool boot_context_should_chainload(const boot_context_t *ctx) {

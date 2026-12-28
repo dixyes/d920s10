@@ -6,6 +6,7 @@
 
 #include "acpi/ssdt_builder.h"
 #include "common/log.h"
+#include "core/platform.h"
 #include "uefi/uefi_acpi.h"
 #include "uefi/uefi_dxe.h"
 #include "uefi/uefi_env.h"
@@ -66,7 +67,14 @@ void acpifix_print_usage(const char *prog);
 void boot_context_init(boot_context_t *ctx, const acpifix_options_t *opts);
 void boot_context_destroy(boot_context_t *ctx);
 int boot_context_ensure_uacpi(boot_context_t *ctx);
-bool boot_context_is_hi1620(const boot_context_t *ctx);
 bool boot_context_should_chainload(const boot_context_t *ctx);
+
+static inline bool boot_context_is_hi1620(const boot_context_t *ctx) {
+    return ctx != NULL && platform_is_hi1620_midr(ctx->midr_el1);
+}
+
+static inline bool boot_context_is_d3000(const boot_context_t *ctx) {
+    return ctx != NULL && platform_is_d3000_midr(ctx->midr_el1);
+}
 
 #endif /* ACPIFIX_CORE_CONTEXT_H */

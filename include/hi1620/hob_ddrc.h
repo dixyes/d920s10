@@ -1,10 +1,8 @@
 #ifndef ACPIFIX_HI1620_HOB_DDRC_H
 #define ACPIFIX_HI1620_HOB_DDRC_H
 
+#include "core/platform.h"
 #include "uefi/uefi_env.h"
-
-#define HI1620_MIDR_VALUE 0x481fd010ULL
-#define HI1620_MIDR_MASK  0xFFFFFFFFULL
 
 /* From edk2-platforms/Silicon/Hisilicon/Include/Guid/MemoryMapData.h */
 #define EFI_MEMORY_MAP_GUID \

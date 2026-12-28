@@ -1,7 +1,6 @@
 #include "core/fix.h"
 #include "core/context.h"
 #include "common/log.h"
-#include "hi1620/hob_ddrc.h"
 #include "uefi/uefi_acpi.h"
 
 #include <stdbool.h>
@@ -19,7 +18,7 @@ static fix_probe_t fix_hi1620_serial_probe(boot_context_t *ctx, const char **rea
         return FIX_PROBE_ERROR;
     }
 
-    if ((ctx->midr_el1 & HI1620_MIDR_MASK) != HI1620_MIDR_VALUE) {
+    if (!boot_context_is_hi1620(ctx)) {
         if (reason != NULL) {
             *reason = "not Hi1620";
         }
@@ -176,7 +175,7 @@ static fix_status_t fix_hi1620_serial_apply(boot_context_t *ctx) {
         return FIX_STATUS_FAILED;
     }
 
-    if ((ctx->midr_el1 & HI1620_MIDR_MASK) != HI1620_MIDR_VALUE) {
+    if (!boot_context_is_hi1620(ctx)) {
         log_error("fix_hi1620_serial: unsupported MIDR_EL1 0x%016llx\n",
                   (unsigned long long)ctx->midr_el1);
         return FIX_STATUS_FAILED;
