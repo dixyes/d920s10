@@ -1,9 +1,16 @@
-POSIX_UEFI_PATH = posix-uefi
+BUILD_DIR = build
+EFI_BUILD_DIR = $(BUILD_DIR)/efi
+GEN_DIR = $(BUILD_DIR)/gen
+
+THIRD_PARTY_DIR = third_party
+POSIX_UEFI_PATH = $(THIRD_PARTY_DIR)/posix-uefi
 POSIX_DIR = $(POSIX_UEFI_PATH)/uefi
 # Standard headers a freestanding build does not have; each one maps onto
 # <uefi.h>, which is the interface the tools actually use
 SHIMS_PATH = $(POSIX_DIR)/freestanding
-UACPI_PATH = uACPI
+UACPI_PATH = $(THIRD_PARTY_DIR)/uACPI
+TLSF_PATH = $(THIRD_PARTY_DIR)/tlsf
+
 CC = clang
 AR = llvm-ar
 HOST_CC = clang
@@ -16,23 +23,31 @@ PLATFORM_CFLAGS = \
 	-Wframe-larger-than=8192
 
 OPTIMIZE_CFLAGS = \
-	-O3 -ffast-math \
+	-O2 \
 	-fno-stack-protector \
 	-fomit-frame-pointer
 
 LINT_CFLAGS = \
 	-Wall
 
+UACPI_DEFS = \
+	-DUACPI_REDUCED_HARDWARE \
+	-DUACPI_KERNEL_INITIALIZATION
+
 INCLUDES = \
 	-I. \
 	-I$(POSIX_DIR) \
 	-I$(SHIMS_PATH) \
-	-I$(UACPI_PATH)/include
+	-I$(UACPI_PATH)/include \
+	-I$(TLSF_PATH)
 
 CFLAGS = $(PLATFORM_CFLAGS) $(OPTIMIZE_CFLAGS) $(LINT_CFLAGS) $(INCLUDES) $(UACPI_DEFS)
 
 HOST_CFLAGS = \
-	-Wall
+	-std=c11 \
+	-Wall \
+	-Wextra \
+	-Werror
 
 PLATFORM_LDFLAGS = \
 	-target arm64-unknown-windows \
@@ -51,100 +66,95 @@ LDFLAGS = $(PLATFORM_LDFLAGS) -Wl,-DEBUG -Wl,-stack:262144
 #
 # Every list is written out rather than wildcarded, because the rules a missing
 # submodule needs have to be declared before anything uses them: a wildcard
-# that came out empty at parse time is a prerequisite nothing can build
-POSIX_SRCS = $(POSIX_DIR)/ctype.c $(POSIX_DIR)/dirent.c $(POSIX_DIR)/printf.c \
-	$(POSIX_DIR)/qsort.c $(POSIX_DIR)/stat.c $(POSIX_DIR)/stdio.c \
-	$(POSIX_DIR)/stdlib.c $(POSIX_DIR)/string.c $(POSIX_DIR)/time.c \
-	$(POSIX_DIR)/unistd.c
-POSIX_CRT = $(POSIX_DIR)/crt_aarch64.o
-POSIX_OBJS = $(POSIX_SRCS:.c=.o)
-POSIX_LIB = $(POSIX_UEFI_PATH)/libuefi.a
+# that came out empty at parse time is a prerequisite nothing can build.
+POSIX_MODS = ctype dirent printf qsort stat stdio stdlib string time unistd
+POSIX_OBJS = $(addprefix $(EFI_BUILD_DIR)/posix-uefi/,$(addsuffix .o,$(POSIX_MODS)))
+POSIX_CRT = $(EFI_BUILD_DIR)/posix-uefi/crt_aarch64.o
+POSIX_LIB = $(EFI_BUILD_DIR)/posix-uefi/libuefi.a
 POSIX_DEPS = $(POSIX_CRT) $(POSIX_LIB)
 
 POSIX_CFLAGS = $(PLATFORM_CFLAGS) $(OPTIMIZE_CFLAGS) $(LINT_CFLAGS) \
 	-Wno-builtin-requires-header -Wno-incompatible-library-redeclaration \
 	-I. -I$(POSIX_DIR) -I$(SHIMS_PATH)
 
-.PHONY: all
-all: posix-uefi uacpi tablesfix.efi readnor.efi
+UACPI_MODS = \
+	tables uacpi utilities shareable interpreter opcodes namespace types \
+	stdlib opregion default_handlers osi io notify sleep registers \
+	resources mutex event
+UACPI_OBJS = $(addprefix $(EFI_BUILD_DIR)/uACPI/,$(addsuffix .o,$(UACPI_MODS)))
+
+TLSF_OBJ = $(EFI_BUILD_DIR)/tlsf/tlsf.o
+LICENSES_SRC = $(GEN_DIR)/licenses.c
+LICENSES_OBJ = $(EFI_BUILD_DIR)/gen/licenses.o
+
+TABLESFIX_MODS = tablesfix dsdt_fix hob aml uacpi_kernel
+TABLESFIX_OBJS = $(addprefix $(EFI_BUILD_DIR)/app/,$(addsuffix .o,$(TABLESFIX_MODS)))
+READNOR_OBJ = $(EFI_BUILD_DIR)/app/readnor.o
+
+.PHONY: all posix-uefi uacpi check-patch-bl-uefi clean
+all: tablesfix.efi readnor.efi
 
 ifeq ($(wildcard $(POSIX_DIR)/uefi.h),)
 $(POSIX_DEPS):
 	@echo "Error: posix-uefi not found. Run: git submodule update --init --recursive" >&2
 	@exit 1
 else
-.PHONY: posix-uefi
 posix-uefi: $(POSIX_DEPS)
 	@:
 
-$(POSIX_CRT) $(POSIX_OBJS): %.o: %.c $(POSIX_DIR)/uefi.h
+$(POSIX_CRT): $(POSIX_DIR)/crt_aarch64.c $(POSIX_DIR)/uefi.h
+	@mkdir -p $(dir $@)
+	$(CC) $(POSIX_CFLAGS) -c $< -o $@
+
+$(EFI_BUILD_DIR)/posix-uefi/%.o: $(POSIX_DIR)/%.c $(POSIX_DIR)/uefi.h
+	@mkdir -p $(dir $@)
 	$(CC) $(POSIX_CFLAGS) -c $< -o $@
 
 $(POSIX_LIB): $(POSIX_OBJS)
+	@mkdir -p $(dir $@)
 	rm -f $@
 	$(AR) rcs $@ $(POSIX_OBJS)
 endif
 
-.PHONY: posix-uefi-clean
-posix-uefi-clean:
-	rm -f $(POSIX_OBJS) $(POSIX_LIB) $(POSIX_CRT)
+ifeq ($(wildcard $(UACPI_PATH)/include/uacpi/uacpi.h),)
+$(UACPI_OBJS):
+	@echo "Error: uACPI not found. Run: git submodule update --init --recursive" >&2
+	@exit 1
+else
+uacpi: $(UACPI_OBJS)
+	@:
 
-UACPI_OBJS = \
-	$(UACPI_PATH)/source/tables.o \
-	$(UACPI_PATH)/source/uacpi.o \
-	$(UACPI_PATH)/source/utilities.o \
-	$(UACPI_PATH)/source/shareable.o \
-	$(UACPI_PATH)/source/interpreter.o \
-	$(UACPI_PATH)/source/opcodes.o \
-	$(UACPI_PATH)/source/namespace.o \
-	$(UACPI_PATH)/source/types.o \
-	$(UACPI_PATH)/source/stdlib.o \
-	$(UACPI_PATH)/source/opregion.o \
-	$(UACPI_PATH)/source/default_handlers.o \
-	$(UACPI_PATH)/source/osi.o \
-	$(UACPI_PATH)/source/io.o \
-	$(UACPI_PATH)/source/notify.o \
-	$(UACPI_PATH)/source/sleep.o \
-	$(UACPI_PATH)/source/registers.o \
-	$(UACPI_PATH)/source/resources.o \
-	$(UACPI_PATH)/source/mutex.o \
-	$(UACPI_PATH)/source/event.o
+$(EFI_BUILD_DIR)/uACPI/%.o: $(UACPI_PATH)/source/%.c uacpi_types.h $(POSIX_DIR)/uefi.h
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -c $< -o $@
+endif
 
-UACPI_DEFS = \
-	-DUACPI_REDUCED_HARDWARE \
-	-DUACPI_KERNEL_INITIALIZATION
+$(TLSF_OBJ): $(TLSF_PATH)/tlsf.c $(TLSF_PATH)/tlsf.h
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -c $< -o $@
 
-.PHONY: uacpi
-uacpi:
-	if [ ! -d "${UACPI_PATH}" ]; then \
-		echo "Error: uacpi directory not found! Please clone submodules first." >&2; \
-		echo "    git submodule update --init --recursive" >&2; \
-		exit 1; \
-	fi
-	$(MAKE) $(UACPI_OBJS)
+$(LICENSES_SRC): LICENSE $(POSIX_UEFI_PATH)/LICENSE $(UACPI_PATH)/LICENSE $(TLSF_PATH)/tlsf.h tools/gen_licenses.py
+	python3 tools/gen_licenses.py $@
 
-$(UACPI_PATH)/source/%.o: $(UACPI_PATH)/source/%.c uacpi_platform.h
-	$(CC) $(UACPI_DEFS) $(CFLAGS) -c $< -o $@
+$(LICENSES_OBJ): $(LICENSES_SRC) definitions.h
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -c $< -o $@
 
-%.o: %.c definitions.h
-	$(CC) $(UACPI_DEFS) $(CFLAGS) -c $< -o $@
+$(EFI_BUILD_DIR)/app/%.o: %.c definitions.h
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -c $< -o $@
 
-.PHONY: uacpi-clean
-uacpi-clean:
-	rm -f $(UACPI_OBJS)
+tablesfix.efi: $(TABLESFIX_OBJS) $(TLSF_OBJ) $(LICENSES_OBJ) $(POSIX_CRT) $(UACPI_OBJS) $(POSIX_LIB)
+	$(CC) $(LDFLAGS) $(TABLESFIX_OBJS) $(TLSF_OBJ) $(LICENSES_OBJ) $(POSIX_CRT) $(UACPI_OBJS) $(POSIX_LIB) -o $@
 
-licenses.c: LICENSE $(POSIX_UEFI_PATH)/LICENSE $(UACPI_PATH)/LICENSE tlsf.h gen_licenses.py
-	python3 gen_licenses.py $@
-
-tablesfix.efi: tablesfix.o dsdt_fix.o hob.o aml.o uacpi_kernel.o tlsf.o licenses.o $(POSIX_CRT) $(UACPI_OBJS) | posix-uefi
-	$(CC) $(LDFLAGS) $^ $(POSIX_LIB) -o $@
-
-readnor.efi: readnor.o $(POSIX_CRT) | posix-uefi
-	$(CC) $(LDFLAGS) $^ $(POSIX_LIB) -o $@
+readnor.efi: $(READNOR_OBJ) $(POSIX_CRT) $(POSIX_LIB)
+	$(CC) $(LDFLAGS) $(READNOR_OBJ) $(POSIX_CRT) $(POSIX_LIB) -o $@
 
 patch_bl: patch_bl.c
 	$(HOST_CC) $(HOST_CFLAGS) -o $@ $<
 
-.PHONY: clean
-clean: posix-uefi-clean uacpi-clean
-	rm -f *.o *.efi patch_bl licenses.c
+check-patch-bl-uefi: patch_bl.c definitions.h $(POSIX_DIR)/uefi.h
+	$(CC) $(CFLAGS) -DIN_UEFI -Wextra -Werror -fsyntax-only $<
+
+clean:
+	rm -rf $(BUILD_DIR) *.o *.efi *.pdb patch_bl licenses.c
