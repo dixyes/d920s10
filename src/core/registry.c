@@ -13,6 +13,7 @@ static const fix_module_t *const g_fix_modules[] = {
     &g_fix_d3000_tzcrt,
     &g_fix_dsdt_missing_hid,
     &g_fix_hi1620_ddrc,
+    &g_fix_hi1620_nic_subctrl,
     &g_fix_ssdt_commit,
 };
 

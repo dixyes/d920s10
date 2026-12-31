@@ -204,10 +204,15 @@ static void test_ssdt_builder_combined_and_dedup(void) {
     ASSERT_EQ(aml_encode_devpath(seg_com1, 3u, &p_com1, &p_com1_len), AML_OK);
     ASSERT_EQ(aml_encode_devpath(seg_wifi, 2u, &p_wifi, &p_wifi_len), AML_OK);
 
-    /* Add auto HID for COM1 -> DIXY0001 */
-    ASSERT_EQ(ssdt_builder_add_hid(&b, p_com1, p_com1_len, NULL), AML_OK);
+    /* Verify NULL / empty HID is rejected (auto-HID disallowed) */
+    ASSERT_EQ(ssdt_builder_add_hid(&b, p_com1, p_com1_len, NULL), AML_ERR_INVALID_ARG);
+    ASSERT_EQ(ssdt_builder_add_hid(&b, p_com1, p_com1_len, ""), AML_ERR_INVALID_ARG);
+    ASSERT_UINT_EQ(ssdt_builder_count(&b), 0u);
+
+    /* Add explicit test HID for COM1 -> DIXYF001 */
+    ASSERT_EQ(ssdt_builder_add_hid(&b, p_com1, p_com1_len, "DIXYF001"), AML_OK);
     /* Add both explicit HID and _STA disable for WIFI -> same path, must deduplicate External */
-    ASSERT_EQ(ssdt_builder_add_hid(&b, p_wifi, p_wifi_len, "WIFITEST"), AML_OK);
+    ASSERT_EQ(ssdt_builder_add_hid(&b, p_wifi, p_wifi_len, "DIXYF002"), AML_OK);
     ASSERT_EQ(ssdt_builder_add_disable_sta(&b, p_wifi, p_wifi_len), AML_OK);
     ASSERT_UINT_EQ(ssdt_builder_count(&b), 3u);
 
@@ -301,8 +306,14 @@ static void test_ssdt_iasl_disassemble(void) {
     ASSERT_EQ(aml_encode_devpath(seg_com1, 3u, &p_com1, &p_com1_len), AML_OK);
     ASSERT_EQ(aml_encode_devpath(seg_ddrc, 2u, &p_ddrc, &p_ddrc_len), AML_OK);
 
-    ASSERT_EQ(ssdt_builder_add_hid(&b, p_com1, p_com1_len, NULL), AML_OK);
+    ASSERT_EQ(ssdt_builder_add_hid(&b, p_com1, p_com1_len, "DIXYF001"), AML_OK);
     ASSERT_EQ(ssdt_builder_add_disable_sta(&b, p_ddrc, p_ddrc_len), AML_OK);
+    ASSERT_EQ(
+        ssdt_builder_add_mmio_device(
+            &b, "NSBC", "DIXYF002", 0u, 0x0Fu, 0x0000000148070000ULL, 0x10000ULL
+        ),
+        AML_OK
+    );
 
     uint8_t *table = NULL;
     size_t table_size = 0u;
@@ -332,8 +343,14 @@ static void test_ssdt_iasl_disassemble(void) {
     dsl_text[dsl_len] = '\0';
     fclose(dsl);
 
-    ASSERT_NOT_NULL(strstr(dsl_text, "DIXY0001"));
+    ASSERT_NOT_NULL(strstr(dsl_text, "DIXYF001"));
     ASSERT_NOT_NULL(strstr(dsl_text, "Name (_STA, Zero)"));
+    ASSERT_NOT_NULL(strstr(dsl_text, "Device (NSBC)"));
+    ASSERT_NOT_NULL(strstr(dsl_text, "DIXYF002"));
+    ASSERT_NOT_NULL(strstr(dsl_text, "QWordMemory"));
+    ASSERT_NOT_NULL(strstr(dsl_text, "0x0000000148070000"));
+    ASSERT_NOT_NULL(strstr(dsl_text, "0x000000014807FFFF"));
+    ASSERT_NOT_NULL(strstr(dsl_text, "0x0000000000010000"));
 
     free(dsl_text);
     unlink(aml_path);

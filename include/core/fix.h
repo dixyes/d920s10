@@ -45,6 +45,7 @@ extern const fix_module_t g_fix_d3000_dbg2;
 extern const fix_module_t g_fix_d3000_tzcrt;
 extern const fix_module_t g_fix_dsdt_missing_hid;
 extern const fix_module_t g_fix_hi1620_ddrc;
+extern const fix_module_t g_fix_hi1620_nic_subctrl;
 extern const fix_module_t g_fix_ssdt_commit;
 
 const fix_module_t *const *fix_registry_list(size_t *out_count);

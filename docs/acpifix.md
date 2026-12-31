@@ -49,6 +49,8 @@ Shell> .\acpifix.efi --list
 Shell> .\acpifix.efi --dry-run --verbose
 Shell> .\acpifix.efi --gop-mode=1024x768
 Shell> .\acpifix.efi --disable=gop --chainload
+Shell> .\acpifix.efi --disable=hi1620-nic-subctrl --chainload
 Shell> .\acpifix.efi --only=memmap,hi1620-pcct --strict
+Shell> .\acpifix.efi --only=hi1620-nic-subctrl
 Shell> .\acpifix.efi --chainload=\EFI\ubuntu\grubaa64.efi
 ```

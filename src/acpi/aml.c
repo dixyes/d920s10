@@ -139,6 +139,7 @@ int aml_node_size(const aml_node_t *node, size_t *out_size) {
             return aml_children_size(node, out_size);
 
         case AML_OPCODE_ScopeOp:
+        case AML_OPCODE_BufferOp:
         case AML_OPCODE_IfOp:
             rc = aml_children_size(node, &payload);
             if (rc != AML_OK) {
@@ -154,6 +155,21 @@ int aml_node_size(const aml_node_t *node, size_t *out_size) {
             *out_size = 1u + pkg_bytes + payload;
             return AML_OK;
 
+        case AML_OPCODE_DeviceOp:
+            rc = aml_children_size(node, &payload);
+            if (rc != AML_OK) {
+                return rc;
+            }
+            rc = aml_pkg_length_bytes(payload, &pkg_bytes);
+            if (rc != AML_OK) {
+                return rc;
+            }
+            if (payload > SIZE_MAX - 2u - pkg_bytes) {
+                return AML_ERR_OVERFLOW;
+            }
+            *out_size = 2u + pkg_bytes + payload;
+            return AML_OK;
+
         case AML_OPCODE_ExternalOp:
             rc = aml_children_size(node, &payload);
             if (rc != AML_OK) {
@@ -166,6 +182,7 @@ int aml_node_size(const aml_node_t *node, size_t *out_size) {
             return AML_OK;
 
         case AML_OPCODE_ZeroOp:
+        case AML_OPCODE_OneOp:
             if (node->children_num != 0u) {
                 return AML_ERR_INVALID_ARG;
             }
@@ -260,6 +277,7 @@ static int aml_serialize_into(
             return AML_OK;
 
         case AML_OPCODE_ScopeOp:
+        case AML_OPCODE_BufferOp:
         case AML_OPCODE_IfOp:
             rc = aml_children_size(node, &payload);
             if (rc != AML_OK) {
@@ -268,6 +286,28 @@ static int aml_serialize_into(
             if (1u > buf_cap - *pos) {
                 return AML_ERR_BUFFER_TOO_SMALL;
             }
+            buf[(*pos)++] = (uint8_t)(node->opcode & 0xFFu);
+            rc = aml_write_pkg_length(buf, buf_cap, pos, payload);
+            if (rc != AML_OK) {
+                return rc;
+            }
+            for (uint16_t i = 0u; i < node->children_num; i++) {
+                rc = aml_serialize_into(buf, buf_cap, pos, node->children[i]);
+                if (rc != AML_OK) {
+                    return rc;
+                }
+            }
+            return AML_OK;
+
+        case AML_OPCODE_DeviceOp:
+            rc = aml_children_size(node, &payload);
+            if (rc != AML_OK) {
+                return rc;
+            }
+            if (2u > buf_cap - *pos) {
+                return AML_ERR_BUFFER_TOO_SMALL;
+            }
+            buf[(*pos)++] = (uint8_t)((node->opcode >> 8) & 0xFFu);
             buf[(*pos)++] = (uint8_t)(node->opcode & 0xFFu);
             rc = aml_write_pkg_length(buf, buf_cap, pos, payload);
             if (rc != AML_OK) {
@@ -298,6 +338,7 @@ static int aml_serialize_into(
             return AML_OK;
 
         case AML_OPCODE_ZeroOp:
+        case AML_OPCODE_OneOp:
             if (node->children_num != 0u) {
                 return AML_ERR_INVALID_ARG;
             }

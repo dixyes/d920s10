@@ -11,12 +11,15 @@
 
 /* Standard ACPI AML opcodes supported by this minimal serializer */
 #define AML_OPCODE_ZeroOp     0x00u
+#define AML_OPCODE_OneOp      0x01u
 #define AML_OPCODE_ScopeOp    0x10u
+#define AML_OPCODE_BufferOp   0x11u
 #define AML_OPCODE_ExternalOp 0x15u
 #define AML_OPCODE_IfOp       0xa0u
+#define AML_OPCODE_DeviceOp   0x5b82u
 
 /*
- * Maximum payload size for an ACPI PkgLength container (ScopeOp, IfOp):
+ * Maximum payload size for an ACPI PkgLength container (ScopeOp, IfOp, BufferOp, DeviceOp):
  * 28-bit maximum PkgLength value (0x0FFFFFFF) minus the 4-byte PkgLength field.
  */
 #define AML_MAX_PKGLEN_PAYLOAD (0x0FFFFFFFu - 4u)
@@ -28,6 +31,7 @@ enum {
     AML_ERR_INVALID_ARG      = -3,
     AML_ERR_OVERFLOW         = -4,
     AML_ERR_NOMEM            = -5,
+    AML_ERR_ALREADY_EXISTS   = -6,
 };
 
 typedef struct aml_node {

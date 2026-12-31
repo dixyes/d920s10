@@ -7,18 +7,45 @@
 #include "acpi/aml.h"
 
 #include <stdbool.h>
-#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #define ACPI_SDT_HEADER_SIZE 36u
 #define SSDT_INITIAL_CAP      8u
 
+static void write_le16(uint8_t *dst, uint16_t val) {
+    dst[0] = (uint8_t)(val & 0xFFu);
+    dst[1] = (uint8_t)((val >> 8) & 0xFFu);
+}
+
 static void write_le32(uint8_t *dst, uint32_t val) {
     dst[0] = (uint8_t)(val & 0xFFu);
     dst[1] = (uint8_t)((val >> 8) & 0xFFu);
     dst[2] = (uint8_t)((val >> 16) & 0xFFu);
     dst[3] = (uint8_t)((val >> 24) & 0xFFu);
+}
+
+static void write_le64(uint8_t *dst, uint64_t val) {
+    for (size_t i = 0u; i < 8u; i++) {
+        dst[i] = (uint8_t)((val >> (i * 8u)) & 0xFFu);
+    }
+}
+
+static bool is_valid_nameseg(const char name4[4]) {
+    if (name4 == NULL) {
+        return false;
+    }
+    char c0 = name4[0];
+    if (!((c0 >= 'A' && c0 <= 'Z') || c0 == '_')) {
+        return false;
+    }
+    for (size_t i = 1u; i < 4u; i++) {
+        char c = name4[i];
+        if (!((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_')) {
+            return false;
+        }
+    }
+    return true;
 }
 
 static int ssdt_builder_reserve(ssdt_builder_t *b, size_t needed) {
@@ -55,7 +82,6 @@ void ssdt_builder_init(ssdt_builder_t *b) {
     b->entries = NULL;
     b->count = 0u;
     b->capacity = 0u;
-    b->next_auto_hid = 1u;
 }
 
 void ssdt_builder_free(ssdt_builder_t *b) {
@@ -70,7 +96,6 @@ void ssdt_builder_free(ssdt_builder_t *b) {
     b->entries = NULL;
     b->count = 0u;
     b->capacity = 0u;
-    b->next_auto_hid = 1u;
 }
 
 int ssdt_builder_add_hid(
@@ -79,41 +104,27 @@ int ssdt_builder_add_hid(
     size_t aml_path_len,
     const char *hid
 ) {
-    if (b == NULL || aml_path == NULL || aml_path_len == 0u) {
+    if (b == NULL || aml_path == NULL || aml_path_len == 0u ||
+        hid == NULL || hid[0] == '\0') {
         return AML_ERR_INVALID_ARG;
     }
     if (aml_path_len > UINT16_MAX) {
         return AML_ERR_OVERFLOW;
     }
 
-    char auto_hid[16];
-    const char *effective_hid = hid;
-    bool used_auto = false;
-
-    if (effective_hid == NULL) {
-        if (b->next_auto_hid == 0u || b->next_auto_hid > 0xFFFFu) {
-            return AML_ERR_OVERFLOW;
-        }
-        int n = snprintf(
-            auto_hid,
-            sizeof(auto_hid),
-            "DIXY%04X",
-            (unsigned)b->next_auto_hid
-        );
-        if (n < 0 || (size_t)n >= sizeof(auto_hid)) {
-            return AML_ERR_OVERFLOW;
-        }
-        effective_hid = auto_hid;
-        used_auto = true;
-    }
-
-    size_t hid_len = strlen(effective_hid);
+    size_t hid_len = strlen(hid);
     /* NameOp (1) + "_HID" (4) + StringPrefix (1) + hid + NUL (1) must fit uint16_t */
-    if (hid_len == 0u) {
-        return AML_ERR_INVALID_ARG;
-    }
     if (hid_len > (size_t)UINT16_MAX - 7u) {
         return AML_ERR_OVERFLOW;
+    }
+
+    for (size_t i = 0u; i < b->count; i++) {
+        const ssdt_entry_t *e = &b->entries[i];
+        if (e->kind == SSDT_ENTRY_HID &&
+            e->aml_path_len == aml_path_len &&
+            memcmp(e->aml_path, aml_path, aml_path_len) == 0) {
+            return AML_ERR_ALREADY_EXISTS;
+        }
     }
 
     if (b->count == SIZE_MAX) {
@@ -135,17 +146,14 @@ int ssdt_builder_add_hid(
         free(path_copy);
         return AML_ERR_NOMEM;
     }
-    memcpy(hid_copy, effective_hid, hid_len + 1u);
+    memcpy(hid_copy, hid, hid_len + 1u);
 
     ssdt_entry_t *slot = &b->entries[b->count++];
+    memset(slot, 0, sizeof(*slot));
     slot->kind = SSDT_ENTRY_HID;
     slot->aml_path = path_copy;
     slot->aml_path_len = aml_path_len;
     slot->hid = hid_copy;
-
-    if (used_auto) {
-        b->next_auto_hid++;
-    }
     return AML_OK;
 }
 
@@ -160,6 +168,16 @@ int ssdt_builder_add_disable_sta(
     if (aml_path_len > UINT16_MAX) {
         return AML_ERR_OVERFLOW;
     }
+
+    for (size_t i = 0u; i < b->count; i++) {
+        const ssdt_entry_t *e = &b->entries[i];
+        if (e->kind == SSDT_ENTRY_DISABLE_STA &&
+            e->aml_path_len == aml_path_len &&
+            memcmp(e->aml_path, aml_path, aml_path_len) == 0) {
+            return AML_ERR_ALREADY_EXISTS;
+        }
+    }
+
     if (b->count == SIZE_MAX) {
         return AML_ERR_OVERFLOW;
     }
@@ -176,15 +194,104 @@ int ssdt_builder_add_disable_sta(
     memcpy(path_copy, aml_path, aml_path_len);
 
     ssdt_entry_t *slot = &b->entries[b->count++];
+    memset(slot, 0, sizeof(*slot));
     slot->kind = SSDT_ENTRY_DISABLE_STA;
     slot->aml_path = path_copy;
     slot->aml_path_len = aml_path_len;
-    slot->hid = NULL;
+    return AML_OK;
+}
+
+int ssdt_builder_add_mmio_device(
+    ssdt_builder_t *b,
+    const char name4[4],
+    const char *hid,
+    uint32_t uid,
+    uint32_t sta,
+    uint64_t base_addr,
+    uint64_t length
+) {
+    static const uint8_t sb_path[5] = { '\\', '_', 'S', 'B', '_' };
+
+    if (b == NULL || !is_valid_nameseg(name4) ||
+        hid == NULL || hid[0] == '\0' || length == 0u) {
+        return AML_ERR_INVALID_ARG;
+    }
+    if (length - 1u > UINT64_MAX - base_addr) {
+        return AML_ERR_OVERFLOW;
+    }
+
+    size_t hid_len = strlen(hid);
+    if (hid_len > (size_t)UINT16_MAX - 7u) {
+        return AML_ERR_OVERFLOW;
+    }
+
+    for (size_t i = 0u; i < b->count; i++) {
+        const ssdt_entry_t *e = &b->entries[i];
+        if (e->kind == SSDT_ENTRY_MMIO_DEVICE &&
+            e->aml_path_len == sizeof(sb_path) &&
+            memcmp(e->aml_path, sb_path, sizeof(sb_path)) == 0 &&
+            memcmp(e->device_name, name4, 4u) == 0) {
+            return AML_ERR_ALREADY_EXISTS;
+        }
+    }
+
+    if (b->count == SIZE_MAX) {
+        return AML_ERR_OVERFLOW;
+    }
+
+    int rc = ssdt_builder_reserve(b, b->count + 1u);
+    if (rc != AML_OK) {
+        return rc;
+    }
+
+    uint8_t *path_copy = malloc(sizeof(sb_path));
+    if (path_copy == NULL) {
+        return AML_ERR_NOMEM;
+    }
+    memcpy(path_copy, sb_path, sizeof(sb_path));
+
+    char *hid_copy = malloc(hid_len + 1u);
+    if (hid_copy == NULL) {
+        free(path_copy);
+        return AML_ERR_NOMEM;
+    }
+    memcpy(hid_copy, hid, hid_len + 1u);
+
+    ssdt_entry_t *slot = &b->entries[b->count++];
+    memset(slot, 0, sizeof(*slot));
+    slot->kind = SSDT_ENTRY_MMIO_DEVICE;
+    slot->aml_path = path_copy;
+    slot->aml_path_len = sizeof(sb_path);
+    slot->hid = hid_copy;
+    memcpy(slot->device_name, name4, 4u);
+    slot->uid = uid;
+    slot->sta = sta;
+    slot->mmio_base = base_addr;
+    slot->mmio_len = length;
     return AML_OK;
 }
 
 size_t ssdt_builder_count(const ssdt_builder_t *b) {
     return (b != NULL) ? b->count : 0u;
+}
+
+static bool is_predefined_root_scope(const uint8_t *path, size_t len) {
+    static const char k_predefined[5][4] = {
+        { '_', 'S', 'B', '_' },
+        { '_', 'G', 'P', 'E' },
+        { '_', 'P', 'R', '_' },
+        { '_', 'S', 'I', '_' },
+        { '_', 'T', 'Z', '_' },
+    };
+    if (path == NULL || len != 5u || path[0] != '\\') {
+        return false;
+    }
+    for (size_t i = 0u; i < 5u; i++) {
+        if (memcmp(path + 1, k_predefined[i], 4u) == 0) {
+            return true;
+        }
+    }
+    return false;
 }
 
 static bool entry_path_seen_before(const ssdt_builder_t *b, size_t idx) {
@@ -221,31 +328,120 @@ static aml_node_t *build_external_node(const uint8_t *path, size_t path_len) {
     return ext;
 }
 
-static aml_node_t *build_scope_hid_node(const ssdt_entry_t *e) {
-    size_t hid_len = strlen(e->hid);
-    uint16_t payload_len = (uint16_t)(7u + hid_len);
+static aml_node_t *build_name_string_node(const char name4[4], const char *str) {
+    size_t str_len = strlen(str);
+    uint16_t payload_len = (uint16_t)(7u + str_len);
 
+    aml_node_t *node = aml_alloc_node(AML_OPCODE__DATA, payload_len);
+    if (node == NULL) {
+        return NULL;
+    }
+
+    /* Name (<name4>, "<str>") -> 0x08 <name4> 0x0D <str> 0x00 */
+    uint8_t *dst = node->data;
+    dst[0] = 0x08u; /* NameOp */
+    memcpy(dst + 1, name4, 4u);
+    dst[5] = 0x0Du; /* StringPrefix */
+    memcpy(dst + 6, str, str_len + 1u);
+    return node;
+}
+
+static aml_node_t *build_name_uint32_node(const char name4[4], uint32_t val) {
+    uint8_t buf[10];
+    size_t len = 5u;
+
+    buf[0] = 0x08u; /* NameOp */
+    memcpy(buf + 1, name4, 4u);
+
+    if (val == 0u) {
+        buf[len++] = 0x00u; /* ZeroOp */
+    } else if (val == 1u) {
+        buf[len++] = 0x01u; /* OneOp */
+    } else if (val <= 0xFFu) {
+        buf[len++] = 0x0Au; /* BytePrefix */
+        buf[len++] = (uint8_t)val;
+    } else if (val <= 0xFFFFu) {
+        buf[len++] = 0x0Bu; /* WordPrefix */
+        write_le16(buf + len, (uint16_t)val);
+        len += 2u;
+    } else {
+        buf[len++] = 0x0Cu; /* DWordPrefix */
+        write_le32(buf + len, val);
+        len += 4u;
+    }
+
+    return aml_data_node(buf, (uint16_t)len);
+}
+
+static aml_node_t *build_crs_qword_mem_buffer_node(uint64_t base_addr, uint64_t length) {
+    /*
+     * ResourceTemplate () {
+     *     QWordMemory (ResourceConsumer, PosDecode, MinFixed, MaxFixed,
+     *                  NonCacheable, ReadWrite, 0, base_addr,
+     *                  base_addr + length - 1, 0, length,
+     *                  ,, , AddressRangeMemory, TypeStatic)
+     * }
+     *
+     * QWord Address Space Descriptor (ACPI 6.5 §6.4.3.5.1):
+     *   [0]      0x8A       Large item: QWord Address Space Descriptor
+     *   [1..2]   0x002B     Descriptor body length = 43 bytes
+     *   [3]      0x00       Resource Type = Memory Range
+     *   [4]      0x0D       General Flags: Consumer (bit0=1), PosDecode (bit1=0),
+     *                       MinFixed (bit2=1), MaxFixed (bit3=1)
+     *   [5]      0x01       Type-Specific Flags: ReadWrite (bit0=1),
+     *                       NonCacheable (bits[2:1]=00),
+     *                       AddressRangeMemory (bits[4:3]=00),
+     *                       TypeStatic (bit5=0)
+     *   [6..13]  0          Address Space Granularity
+     *   [14..21] base_addr  Address Range Minimum
+     *   [22..29] range_max  Address Range Maximum (base_addr + length - 1)
+     *   [30..37] 0          Address Translation Offset
+     *   [38..45] length     Address Length
+     *   [46..47] 0x79 0x00  End Tag (no checksum)
+     */
+    uint8_t res[48];
+    memset(res, 0, sizeof(res));
+    res[0] = 0x8Au;
+    write_le16(res + 1, 43u);
+    res[3] = 0x00u;
+    res[4] = 0x0Du;
+    res[5] = 0x01u;
+    write_le64(res + 6, 0ULL);
+    write_le64(res + 14, base_addr);
+    write_le64(res + 22, base_addr + (length - 1ULL));
+    write_le64(res + 30, 0ULL);
+    write_le64(res + 38, length);
+    res[46] = 0x79u;
+    res[47] = 0x00u;
+
+    static const uint8_t buf_size_prefix[2] = { 0x0Au, (uint8_t)sizeof(res) };
+
+    aml_node_t *buf_node = aml_alloc_node(AML_OPCODE_BufferOp, 2u);
+    if (buf_node == NULL) {
+        return NULL;
+    }
+
+    buf_node->children[0] = aml_data_node(buf_size_prefix, (uint16_t)sizeof(buf_size_prefix));
+    buf_node->children[1] = aml_data_node(res, (uint16_t)sizeof(res));
+    if (buf_node->children[0] == NULL || buf_node->children[1] == NULL) {
+        aml_free_node(buf_node, true);
+        return NULL;
+    }
+    return buf_node;
+}
+
+static aml_node_t *build_scope_hid_node(const ssdt_entry_t *e) {
     aml_node_t *scope = aml_alloc_node(AML_OPCODE_ScopeOp, 2u);
     if (scope == NULL) {
         return NULL;
     }
 
     scope->children[0] = aml_data_node(e->aml_path, (uint16_t)e->aml_path_len);
-    scope->children[1] = aml_alloc_node(AML_OPCODE__DATA, payload_len);
+    scope->children[1] = build_name_string_node("_HID", e->hid);
     if (scope->children[0] == NULL || scope->children[1] == NULL) {
         aml_free_node(scope, true);
         return NULL;
     }
-
-    /* Name (_HID, "<hid>") -> 0x08 "_HID" 0x0D <hid> 0x00 */
-    uint8_t *dst = scope->children[1]->data;
-    dst[0] = 0x08u; /* NameOp */
-    dst[1] = '_';
-    dst[2] = 'H';
-    dst[3] = 'I';
-    dst[4] = 'D';
-    dst[5] = 0x0Du; /* StringPrefix */
-    memcpy(dst + 6, e->hid, hid_len + 1u);
     return scope;
 }
 
@@ -261,6 +457,43 @@ static aml_node_t *build_scope_sta_node(const ssdt_entry_t *e) {
     scope->children[0] = aml_data_node(e->aml_path, (uint16_t)e->aml_path_len);
     scope->children[1] = aml_data_node(sta_zero, (uint16_t)sizeof(sta_zero));
     if (scope->children[0] == NULL || scope->children[1] == NULL) {
+        aml_free_node(scope, true);
+        return NULL;
+    }
+    return scope;
+}
+
+static aml_node_t *build_scope_mmio_device_node(const ssdt_entry_t *e) {
+    static const uint8_t name_crs_prefix[5] = { 0x08u, '_', 'C', 'R', 'S' };
+
+    aml_node_t *dev = aml_alloc_node(AML_OPCODE_DeviceOp, 6u);
+    if (dev == NULL) {
+        return NULL;
+    }
+
+    dev->children[0] = aml_data_node(e->device_name, 4u);
+    dev->children[1] = build_name_string_node("_HID", e->hid);
+    dev->children[2] = build_name_uint32_node("_UID", e->uid);
+    dev->children[3] = build_name_uint32_node("_STA", e->sta);
+    dev->children[4] = aml_data_node(name_crs_prefix, (uint16_t)sizeof(name_crs_prefix));
+    dev->children[5] = build_crs_qword_mem_buffer_node(e->mmio_base, e->mmio_len);
+
+    for (uint16_t i = 0u; i < 6u; i++) {
+        if (dev->children[i] == NULL) {
+            aml_free_node(dev, true);
+            return NULL;
+        }
+    }
+
+    aml_node_t *scope = aml_alloc_node(AML_OPCODE_ScopeOp, 2u);
+    if (scope == NULL) {
+        aml_free_node(dev, true);
+        return NULL;
+    }
+
+    scope->children[0] = aml_data_node(e->aml_path, (uint16_t)e->aml_path_len);
+    scope->children[1] = dev;
+    if (scope->children[0] == NULL) {
         aml_free_node(scope, true);
         return NULL;
     }
@@ -326,13 +559,16 @@ int ssdt_builder_build(
         return AML_OK;
     }
 
-    /* Root holds 1 If(Zero) block + b->count Scope blocks */
+    /* Root holds optional If(Zero) block + b->count Scope blocks */
     if (b->count > (size_t)UINT16_MAX - 1u) {
         return AML_ERR_OVERFLOW;
     }
 
     size_t unique_paths = 0u;
     for (size_t i = 0u; i < b->count; i++) {
+        if (is_predefined_root_scope(b->entries[i].aml_path, b->entries[i].aml_path_len)) {
+            continue;
+        }
         if (!entry_path_seen_before(b, i)) {
             unique_paths++;
         }
@@ -341,39 +577,45 @@ int ssdt_builder_build(
         return AML_ERR_OVERFLOW;
     }
 
-    aml_node_t *root = aml_alloc_node(AML_OPCODE__ROOT, (uint16_t)(1u + b->count));
+    uint16_t scope_base = (unique_paths > 0u) ? 1u : 0u;
+    aml_node_t *root = aml_alloc_node(AML_OPCODE__ROOT, (uint16_t)(scope_base + b->count));
     if (root == NULL) {
         return AML_ERR_NOMEM;
     }
 
-    /* Build If (Zero) { External(...) ... } with deduplicated paths */
-    aml_node_t *if_zero = aml_alloc_node(AML_OPCODE_IfOp, (uint16_t)(1u + unique_paths));
-    if (if_zero == NULL) {
-        aml_free_node(root, true);
-        return AML_ERR_NOMEM;
-    }
-    root->children[0] = if_zero;
-
-    if_zero->children[0] = aml_alloc_node(AML_OPCODE_ZeroOp, 0u);
-    if (if_zero->children[0] == NULL) {
-        aml_free_node(root, true);
-        return AML_ERR_NOMEM;
-    }
-
-    uint16_t ext_idx = 1u;
-    for (size_t i = 0u; i < b->count; i++) {
-        if (entry_path_seen_before(b, i)) {
-            continue;
-        }
-        aml_node_t *ext = build_external_node(
-            b->entries[i].aml_path,
-            b->entries[i].aml_path_len
-        );
-        if (ext == NULL) {
+    if (unique_paths > 0u) {
+        /* Build If (Zero) { External(...) ... } with deduplicated non-predefined paths */
+        aml_node_t *if_zero = aml_alloc_node(AML_OPCODE_IfOp, (uint16_t)(1u + unique_paths));
+        if (if_zero == NULL) {
             aml_free_node(root, true);
             return AML_ERR_NOMEM;
         }
-        if_zero->children[ext_idx++] = ext;
+        root->children[0] = if_zero;
+
+        if_zero->children[0] = aml_alloc_node(AML_OPCODE_ZeroOp, 0u);
+        if (if_zero->children[0] == NULL) {
+            aml_free_node(root, true);
+            return AML_ERR_NOMEM;
+        }
+
+        uint16_t ext_idx = 1u;
+        for (size_t i = 0u; i < b->count; i++) {
+            if (is_predefined_root_scope(b->entries[i].aml_path, b->entries[i].aml_path_len)) {
+                continue;
+            }
+            if (entry_path_seen_before(b, i)) {
+                continue;
+            }
+            aml_node_t *ext = build_external_node(
+                b->entries[i].aml_path,
+                b->entries[i].aml_path_len
+            );
+            if (ext == NULL) {
+                aml_free_node(root, true);
+                return AML_ERR_NOMEM;
+            }
+            if_zero->children[ext_idx++] = ext;
+        }
     }
 
     /* Build Scope(...) entries */
@@ -384,6 +626,8 @@ int ssdt_builder_build(
             scope = build_scope_hid_node(e);
         } else if (e->kind == SSDT_ENTRY_DISABLE_STA) {
             scope = build_scope_sta_node(e);
+        } else if (e->kind == SSDT_ENTRY_MMIO_DEVICE) {
+            scope = build_scope_mmio_device_node(e);
         } else {
             aml_free_node(root, true);
             return AML_ERR_INVALID_ARG;
@@ -392,7 +636,7 @@ int ssdt_builder_build(
             aml_free_node(root, true);
             return AML_ERR_NOMEM;
         }
-        root->children[1u + i] = scope;
+        root->children[scope_base + i] = scope;
     }
 
     size_t aml_size = 0u;
