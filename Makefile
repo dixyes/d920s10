@@ -150,11 +150,12 @@ ACPIFIX_OBJS = $(addprefix $(EFI_BUILD_DIR)/,$(ACPIFIX_SRCS:.c=.o))
 HISISPI_SRCS = \
 	tools/hi1620/hisispi.c \
 	tools/hi1620/patch_bl.c \
+	tools/hi1620/patch_ncl.c \
 	src/common/cli.c \
 	src/common/log.c
 HISISPI_OBJS = $(addprefix $(EFI_BUILD_DIR)/,$(HISISPI_SRCS:.c=.o))
 
-.PHONY: all posix-uefi uacpi check-patch-bl-uefi test clean
+.PHONY: all posix-uefi uacpi check-patch-bl-uefi check-patch-ncl-uefi test clean
 all: acpifix.efi hisispi.efi
 
 ifeq ($(wildcard $(POSIX_DIR)/uefi.h),)
@@ -225,6 +226,12 @@ patch_bl: tools/hi1620/patch_bl.c src/common/cli.c include/hi1620/patch_el3.h in
 check-patch-bl-uefi: tools/hi1620/patch_bl.c include/hi1620/patch_el3.h include/uefi/uefi_env.h include/common/log.h $(POSIX_DIR)/uefi.h
 	$(CC) $(APP_CFLAGS) -fsyntax-only $<
 
+patch_ncl: tools/hi1620/patch_ncl.c src/common/cli.c include/hi1620/patch_ncl.h include/common/cli.h
+	$(HOST_CC) $(HOST_CFLAGS) -Iinclude tools/hi1620/patch_ncl.c src/common/cli.c -o $@
+
+check-patch-ncl-uefi: tools/hi1620/patch_ncl.c include/hi1620/patch_ncl.h include/uefi/uefi_env.h include/common/log.h $(POSIX_DIR)/uefi.h
+	$(CC) $(APP_CFLAGS) -fsyntax-only $<
+
 # ARM64 unit tests (executed under qemu-aarch64)
 TEST_MOCK_OBJ = $(TEST_BUILD_DIR)/mock_uefi.o
 TEST_TLSF_OBJ = $(TEST_BUILD_DIR)/tlsf/tlsf.o
@@ -242,6 +249,7 @@ TEST_BINS = \
 	$(TEST_BUILD_DIR)/test_d3000_fixes \
 	$(TEST_BUILD_DIR)/test_dsdt_ssdt \
 	$(TEST_BUILD_DIR)/test_patch_bl \
+	$(TEST_BUILD_DIR)/test_patch_ncl \
 	$(TEST_BUILD_DIR)/test_hisispi
 
 $(TEST_BINS): $(wildcard include/*/*.h) $(wildcard src/acpi/*.h)
@@ -303,9 +311,13 @@ $(TEST_BUILD_DIR)/test_patch_bl: tests/test_patch_bl.c tools/hi1620/patch_bl.c s
 	@mkdir -p $(dir $@)
 	$(TEST_CC) $(TEST_CFLAGS) -DPATCH_BL_LIB tests/test_patch_bl.c tools/hi1620/patch_bl.c src/common/log.c -o $@
 
-$(TEST_BUILD_DIR)/test_hisispi: tests/test_hisispi.c tools/hi1620/hisispi.c tools/hi1620/patch_bl.c src/common/cli.c src/common/log.c $(TEST_MOCK_OBJ) include/hi1620/patch_el3.h include/uefi/uefi_hisi_spi.h tests/test_framework.h
+$(TEST_BUILD_DIR)/test_patch_ncl: tests/test_patch_ncl.c tools/hi1620/patch_ncl.c src/common/log.c include/hi1620/patch_ncl.h tests/test_framework.h
 	@mkdir -p $(dir $@)
-	$(TEST_CC) $(TEST_CFLAGS) -DPATCH_BL_LIB tests/test_hisispi.c tools/hi1620/hisispi.c tools/hi1620/patch_bl.c src/common/cli.c src/common/log.c $(TEST_MOCK_OBJ) -o $@
+	$(TEST_CC) $(TEST_CFLAGS) -DPATCH_NCL_LIB tests/test_patch_ncl.c tools/hi1620/patch_ncl.c src/common/log.c -o $@
+
+$(TEST_BUILD_DIR)/test_hisispi: tests/test_hisispi.c tools/hi1620/hisispi.c tools/hi1620/patch_bl.c tools/hi1620/patch_ncl.c src/common/cli.c src/common/log.c $(TEST_MOCK_OBJ) include/hi1620/patch_el3.h include/hi1620/patch_ncl.h include/uefi/uefi_hisi_spi.h tests/test_framework.h
+	@mkdir -p $(dir $@)
+	$(TEST_CC) $(TEST_CFLAGS) -DPATCH_BL_LIB -DPATCH_NCL_LIB tests/test_hisispi.c tools/hi1620/hisispi.c tools/hi1620/patch_bl.c tools/hi1620/patch_ncl.c src/common/cli.c src/common/log.c $(TEST_MOCK_OBJ) -o $@
 
 test: $(TEST_BINS)
 	@set -e; \
@@ -314,4 +326,4 @@ test: $(TEST_BINS)
 	done
 
 clean:
-	rm -rf $(BUILD_DIR) *.o *.efi *.pdb patch_bl licenses.c
+	rm -rf $(BUILD_DIR) *.o *.efi *.pdb patch_bl patch_ncl licenses.c

@@ -4,6 +4,7 @@
 #include "common/log.h"
 #include "core/platform.h"
 #include "hi1620/patch_el3.h"
+#include "hi1620/patch_ncl.h"
 
 #include <errno.h>
 
@@ -31,19 +32,28 @@ enum {
     OPT_VERBOSE,
     OPT_QUIET,
     OPT_SAFETY_BRICK,
+    OPT_DEFAULT_SPEED_25G,
+    OPT_NIC_PLL1_2G,
+    OPT_PLL1_ONLY,
+    OPT_VERIFY,
 };
 
 static const cli_option_t g_hisispi_opts[] = {
-    { "help",                                     'h', CLI_ARG_NONE,     OPT_HELP         },
-    { "input",                                    'i', CLI_ARG_REQUIRED, OPT_INPUT        },
-    { "output",                                   'o', CLI_ARG_REQUIRED, OPT_OUTPUT       },
-    { "offset",                                   0,   CLI_ARG_REQUIRED, OPT_OFFSET       },
-    { "length",                                   0,   CLI_ARG_REQUIRED, OPT_LENGTH       },
-    { "backup",                                   0,   CLI_ARG_REQUIRED, OPT_BACKUP       },
-    { "dry-run",                                  'n', CLI_ARG_NONE,     OPT_DRY_RUN      },
-    { "verbose",                                  'v', CLI_ARG_NONE,     OPT_VERBOSE      },
-    { "quiet",                                    'q', CLI_ARG_NONE,     OPT_QUIET        },
-    { "i-am-really-sure-this-can-brick-my-board", 0,   CLI_ARG_NONE,     OPT_SAFETY_BRICK },
+    { "help",                                     'h', CLI_ARG_NONE,     OPT_HELP              },
+    { "input",                                    'i', CLI_ARG_REQUIRED, OPT_INPUT             },
+    { "output",                                   'o', CLI_ARG_REQUIRED, OPT_OUTPUT            },
+    { "offset",                                   0,   CLI_ARG_REQUIRED, OPT_OFFSET            },
+    { "length",                                   0,   CLI_ARG_REQUIRED, OPT_LENGTH            },
+    { "backup",                                   0,   CLI_ARG_REQUIRED, OPT_BACKUP            },
+    { "dry-run",                                  'n', CLI_ARG_NONE,     OPT_DRY_RUN           },
+    { "verbose",                                  'v', CLI_ARG_NONE,     OPT_VERBOSE           },
+    { "quiet",                                    'q', CLI_ARG_NONE,     OPT_QUIET             },
+    { "i-am-really-sure-this-can-brick-my-board", 0,   CLI_ARG_NONE,     OPT_SAFETY_BRICK      },
+    { "default-speed-25g",                        0,   CLI_ARG_NONE,     OPT_DEFAULT_SPEED_25G },
+    { "set-default-25g",                          0,   CLI_ARG_NONE,     OPT_DEFAULT_SPEED_25G },
+    { "nic-pll1-2g",                              0,   CLI_ARG_NONE,     OPT_NIC_PLL1_2G       },
+    { "pll1-only",                                0,   CLI_ARG_NONE,     OPT_PLL1_ONLY         },
+    { "verify",                                   0,   CLI_ARG_NONE,     OPT_VERIFY            },
 };
 
 typedef struct {
@@ -57,6 +67,10 @@ typedef struct {
     bool        has_length;
     bool        dry_run;
     bool        safety_confirmed;
+    bool        default_speed_25g;
+    bool        nic_pll1_2g;
+    bool        pll1_only;
+    bool        verify;
 } hisispi_args_t;
 
 static void *pool_alloc(size_t size) {
@@ -109,19 +123,24 @@ static void print_usage(void) {
     printf("  read        Dump SPI NOR region to a file (defaults: offset=0, length=16M, -o dump.bin)\n");
     printf("  verify      Compare SPI NOR region byte-for-byte against -i <file>\n");
     printf("  write       Erase & write -i <file> to SPI NOR (64 KiB aligned, read-back verified)\n");
-    printf("  patch-el3   Online scan & patch BL31 MPAM EL3 stub in SPI NOR (changed 64 KiB blocks only)\n\n");
+    printf("  patch-el3   Online scan & patch BL31 MPAM EL3 stub in SPI NOR (changed 64 KiB blocks only)\n");
+    printf("  patch-ncl   Online patch D920L11 25G NCL table and/or FV00 NIC_PLL1 (2000 MHz) in SPI NOR\n\n");
     printf("Options:\n");
-    printf("  -h, --help       Show this help message and exit\n");
-    printf("  -i, --input <f>  Input file path (required for verify and write)\n");
-    printf("  -o, --output <f> Output file path (default for read: dump.bin)\n");
-    printf("  --offset <n>     Flash byte offset (supports dec, 0x hex, K/M suffixes; default: 0)\n");
-    printf("  --length <n>     Byte length (supports dec, 0x hex, K/M suffixes)\n");
-    printf("  --backup <f>     Save original flash region to <f> before any destructive write\n");
-    printf("  -n, --dry-run    Validate and show plan without modifying flash\n");
-    printf("  -v, --verbose    Enable verbose logging\n");
-    printf("  -q, --quiet      Suppress non-error output\n");
+    printf("  -h, --help          Show this help message and exit\n");
+    printf("  -i, --input <f>     Input file path (required for verify and write)\n");
+    printf("  -o, --output <f>    Output file path (default for read: dump.bin)\n");
+    printf("  --offset <n>        Flash byte offset (supports dec, 0x hex, K/M suffixes; default: 0)\n");
+    printf("  --length <n>        Byte length (supports dec, 0x hex, K/M suffixes)\n");
+    printf("  --backup <f>        Save original flash region to <f> before any destructive write\n");
+    printf("  -n, --dry-run       Validate and show plan without modifying flash\n");
+    printf("  --verify            (patch-ncl) Read-only verify patch state (exit 0=patched, 1=unpatched, 2=error)\n");
+    printf("  --default-speed-25g (patch-ncl) Also set Port 0 default_speed from 10G (0x01) to 25G (0x02)\n");
+    printf("  --nic-pll1-2g       (patch-ncl) Patch L11 Fiber NCL (if present) + FV00 NIC_PLL1 to 2000 MHz\n");
+    printf("  --pll1-only         (patch-ncl) Skip NCL and patch/verify FV00 NIC_PLL1 (2000 MHz) only\n");
+    printf("  -v, --verbose       Enable verbose logging\n");
+    printf("  -q, --quiet         Suppress non-error output\n");
     printf("  %s\n", HISISPI_SAFETY_FLAG);
-    printf("                   Required safety acknowledgement for non-dry-run write / patch-el3\n");
+    printf("                      Required safety acknowledgement for non-dry-run write / patch-el3 / patch-ncl\n");
 }
 
 static bool validate_range(uint64_t offset, uint64_t length, bool require_aligned) {
@@ -189,7 +208,22 @@ static bool get_file_size(FILE *fp, uint64_t *out_size) {
     return true;
 }
 
+static bool probe_backup_not_exists(const char *path) {
+    FILE *existing = fopen(path, HISISPI_FOPEN_READ);
+    if (existing != NULL) {
+        (void)file_close_ok(existing);
+        log_error("[hisispi] Error: backup file '%s' already exists; refusing to overwrite\n",
+                  path);
+        return false;
+    }
+    return true;
+}
+
 static bool write_buffer_to_file(const char *path, const uint8_t *buf, size_t len) {
+    if (!probe_backup_not_exists(path)) {
+        return false;
+    }
+
     FILE *fp = fopen(path, HISISPI_FOPEN_WRITE);
     if (fp == NULL) {
         log_error("[hisispi] Error: failed to open '%s' for writing (errno=%d)\n", path, errno);
@@ -226,15 +260,83 @@ static bool write_buffer_to_file(const char *path, const uint8_t *buf, size_t le
         return false;
     }
 
+    /* Mandatory read-back verification before any destructive flash operation. */
+    uint8_t *vbuf = (uint8_t *)pool_alloc(HISISPI_IO_CHUNK_SIZE);
+    if (vbuf == NULL) {
+        log_error("[hisispi] Error: out of memory allocating backup verify buffer\n");
+        (void)remove(path);
+        return false;
+    }
+
+    FILE *vfp = fopen(path, HISISPI_FOPEN_READ);
+    if (vfp == NULL) {
+        log_error("[hisispi] Error: failed to re-open backup '%s' for verification (errno=%d)\n",
+                  path, errno);
+        pool_free(vbuf);
+        (void)remove(path);
+        return false;
+    }
+
+    bool verified = true;
+    uint64_t fsz = 0;
+    if (!get_file_size(vfp, &fsz) || fsz != (uint64_t)len) {
+        log_error("[hisispi] Error: backup '%s' size mismatch on read-back (expected %zu, actual %llu)\n",
+                  path, len, (unsigned long long)fsz);
+        verified = false;
+    }
+
+    size_t vdone = 0;
+    while (verified && vdone < len) {
+        size_t chunk = len - vdone;
+        if (chunk > HISISPI_IO_CHUNK_SIZE) {
+            chunk = HISISPI_IO_CHUNK_SIZE;
+        }
+        size_t nr = fread(vbuf, 1, chunk, vfp);
+        if (nr != chunk) {
+            log_error("[hisispi] Error: backup '%s' short read-back at offset 0x%zx (read %zu/%zu)\n",
+                      path, vdone, nr, chunk);
+            verified = false;
+            break;
+        }
+        if (memcmp(vbuf, buf + vdone, chunk) != 0) {
+            log_error("[hisispi] Error: backup '%s' read-back verification mismatch at offset 0x%zx\n",
+                      path, vdone);
+            verified = false;
+            break;
+        }
+        vdone += chunk;
+    }
+
+    if (verified) {
+        uint8_t extra = 0;
+        if (fread(&extra, 1, 1, vfp) != 0) {
+            log_error("[hisispi] Error: backup '%s' has unexpected trailing bytes\n", path);
+            verified = false;
+        }
+    }
+
+    (void)file_close_ok(vfp);
+    pool_free(vbuf);
+
+    if (!verified) {
+        (void)remove(path);
+        return false;
+    }
+
     return true;
 }
 
 static bool dump_flash_to_file(HISI_SPI_FLASH_PROTOCOL *norp,
                                uint64_t offset,
                                uint64_t length,
-                               const char *output_path) {
+                               const char *output_path,
+                               bool is_backup) {
     if (norp == NULL || norp->Read == NULL) {
         log_error("[hisispi] Error: HISI_SPI_FLASH_PROTOCOL->Read is unavailable\n");
+        return false;
+    }
+
+    if (is_backup && !probe_backup_not_exists(output_path)) {
         return false;
     }
 
@@ -292,13 +394,87 @@ static bool dump_flash_to_file(HISI_SPI_FLASH_PROTOCOL *norp,
         ok = false;
     }
 
-    pool_free(buf);
-
     if (!ok) {
+        pool_free(buf);
         (void)remove(output_path);
         return false;
     }
 
+    if (is_backup) {
+        uint8_t *file_buf = (uint8_t *)pool_alloc(HISISPI_IO_CHUNK_SIZE);
+        if (file_buf == NULL) {
+            log_error("[hisispi] Error: out of memory allocating backup verify buffer\n");
+            pool_free(buf);
+            (void)remove(output_path);
+            return false;
+        }
+
+        FILE *vfp = fopen(output_path, HISISPI_FOPEN_READ);
+        if (vfp == NULL) {
+            log_error("[hisispi] Error: failed to re-open backup '%s' for verification (errno=%d)\n",
+                      output_path, errno);
+            pool_free(file_buf);
+            pool_free(buf);
+            (void)remove(output_path);
+            return false;
+        }
+
+        bool verified = true;
+        uint64_t fsz = 0;
+        if (!get_file_size(vfp, &fsz) || fsz != length) {
+            log_error("[hisispi] Error: backup '%s' size mismatch on read-back (expected %llu, actual %llu)\n",
+                      output_path, (unsigned long long)length, (unsigned long long)fsz);
+            verified = false;
+        }
+
+        uint64_t vdone = 0;
+        while (verified && vdone < length) {
+            uint32_t chunk = (length - vdone > HISISPI_IO_CHUNK_SIZE)
+                                 ? HISISPI_IO_CHUNK_SIZE
+                                 : (uint32_t)(length - vdone);
+            size_t nr = fread(file_buf, 1, (size_t)chunk, vfp);
+            if (nr != (size_t)chunk) {
+                log_error("[hisispi] Error: backup '%s' short read-back at offset 0x%llx (read %zu/%u)\n",
+                          output_path, (unsigned long long)vdone, nr, chunk);
+                verified = false;
+                break;
+            }
+            uint32_t cur_off = (uint32_t)(offset + vdone);
+            efi_status_t st = norp->Read(norp, cur_off, buf, chunk);
+            if (EFI_ERROR(st)) {
+                log_error("[hisispi] Error: SPI Read failed during backup verify at offset 0x%x: status=0x%016llx\n",
+                          cur_off, (unsigned long long)st);
+                verified = false;
+                break;
+            }
+            if (memcmp(file_buf, buf, (size_t)chunk) != 0) {
+                log_error("[hisispi] Error: backup '%s' read-back verification mismatch at offset 0x%llx\n",
+                          output_path, (unsigned long long)vdone);
+                verified = false;
+                break;
+            }
+            vdone += chunk;
+        }
+
+        if (verified) {
+            uint8_t extra = 0;
+            if (fread(&extra, 1, 1, vfp) != 0) {
+                log_error("[hisispi] Error: backup '%s' has unexpected trailing bytes\n",
+                          output_path);
+                verified = false;
+            }
+        }
+
+        (void)file_close_ok(vfp);
+        pool_free(file_buf);
+        if (!verified) {
+            pool_free(buf);
+            (void)remove(output_path);
+            return false;
+        }
+    }
+
+    pool_free(buf);
     return true;
 }
 
@@ -424,7 +600,7 @@ static int cmd_read(const hisispi_args_t *args) {
              (unsigned long long)length,
              output);
 
-    if (!dump_flash_to_file(norp, offset, length, output)) {
+    if (!dump_flash_to_file(norp, offset, length, output, false)) {
         return 1;
     }
 
@@ -631,7 +807,7 @@ static int cmd_write(const hisispi_args_t *args) {
                  (unsigned long long)offset,
                  (unsigned long long)(offset + length),
                  args->backup_path);
-        if (!dump_flash_to_file(norp, offset, length, args->backup_path)) {
+        if (!dump_flash_to_file(norp, offset, length, args->backup_path, true)) {
             log_error("[hisispi] Error: backup failed; aborting BEFORE touching flash!\n");
             (void)file_close_ok(fp);
             return 1;
@@ -737,6 +913,11 @@ static void print_fip_report(uint64_t base_offset, const patch_bl_report_t *repo
 }
 
 static int cmd_patch_el3(const hisispi_args_t *args) {
+    if (args->input_path != NULL || args->output_path != NULL) {
+        log_error("[hisispi] Error: -i/--input and -o/--output are not valid with 'patch-el3'\n");
+        return 1;
+    }
+
     uint64_t offset = args->has_offset ? args->offset : 0u;
     uint64_t length = args->has_length ? args->length : (uint64_t)HISISPI_DEFAULT_SIZE;
 
@@ -916,6 +1097,406 @@ cleanup:
     return ret;
 }
 
+static const char *hisispi_slot_state_name(
+    patch_ncl_slot_state_t st,
+    bool already_patched,
+    bool planned
+) {
+    switch (st) {
+    case PATCH_NCL_SLOT_EMPTY:
+        return "EMPTY";
+    case PATCH_NCL_SLOT_UNPATCHED:
+        return "NOT PATCHED";
+    case PATCH_NCL_SLOT_PATCHED:
+        return (planned && !already_patched) ? "NOT PATCHED -> PATCHED" : "PATCHED";
+    case PATCH_NCL_SLOT_UNSUPPORTED:
+        return "UNSUPPORTED";
+    case PATCH_NCL_SLOT_INVALID:
+        return "INVALID";
+    default:
+        return "UNKNOWN";
+    }
+}
+
+static const char *hisispi_pll1_state_name(
+    patch_ncl_pll1_state_t st,
+    bool already_patched,
+    bool planned
+) {
+    switch (st) {
+    case PATCH_NCL_PLL1_UNPATCHED:
+        return "UNPATCHED (1000 MHz)";
+    case PATCH_NCL_PLL1_PATCHED:
+        return (planned && !already_patched) ? "1000 MHz -> 2000 MHz" : "2000 MHz";
+    case PATCH_NCL_PLL1_INVALID:
+        return "INVALID";
+    default:
+        return "UNKNOWN";
+    }
+}
+
+static void print_ncl_report(
+    const patch_ncl_report_t *report,
+    bool want_pll1,
+    bool pll1_only,
+    bool planned
+) {
+    if (pll1_only) {
+        log_info("[hisispi] NCL region: skipped (--pll1-only)\n");
+    } else {
+        log_info("[hisispi] Inspected %u NCL slot(s) (found=%zu, %s=%zu, already_patched=%zu%s):\n",
+                 (unsigned)PATCH_NCL_SLOT_COUNT,
+                 report->slots_found,
+                 planned ? "to_patch" : "patched",
+                 report->slots_patched,
+                 report->slots_already_patched,
+                 report->ncl_skipped ? ", SKIPPED" : "");
+        for (size_t i = 0; i < PATCH_NCL_SLOT_COUNT; i++) {
+            const patch_ncl_slot_info_t *si = &report->slots[i];
+            if (si->state == PATCH_NCL_SLOT_EMPTY) {
+                log_info("  Slot #%zu at 0x%08zx: EMPTY (all 0xFF)\n", i + 1u, si->slot_offset);
+            } else if (si->state == PATCH_NCL_SLOT_INVALID) {
+                log_info("  Slot #%zu at 0x%08zx: INVALID\n", i + 1u, si->slot_offset);
+            } else {
+                log_info("  Slot #%zu at 0x%08zx: %s (media=0x%02x, phy=0x%02x, speed_ability=0x%04x, default_speed=0x%02x)%s\n",
+                         i + 1u,
+                         si->slot_offset,
+                         hisispi_slot_state_name(si->state, si->already_patched, planned),
+                         (unsigned)si->media_type,
+                         (unsigned)si->phy_addr,
+                         (unsigned)si->speed_ability,
+                         (unsigned)si->default_speed,
+                         si->already_patched ? " [ALREADY PATCHED]" : "");
+            }
+        }
+    }
+
+    if (want_pll1) {
+        log_info("[hisispi] Discovered %zu FV00 NIC_PLL1 site(s) (%s=%zu, already_2g=%zu, invalid=%zu):\n",
+                 report->pll1_sites_found,
+                 planned ? "to_patch" : "patched",
+                 report->pll1_sites_patched,
+                 report->pll1_sites_already_patched,
+                 report->pll1_sites_invalid);
+        size_t count = report->pll1_sites_found;
+        if (count > PATCH_NCL_MAX_PLL1_SITES) {
+            count = PATCH_NCL_MAX_PLL1_SITES;
+        }
+        for (size_t i = 0; i < count; i++) {
+            const patch_ncl_pll1_site_info_t *s = &report->pll1_sites[i];
+            log_info("  PLL1 #%zu: fv=0x%08zx, ffs=0x%08zx, site=0x%08zx, movk=[0x%08zx, 0x%08zx], reg=x%u [%s]%s\n",
+                     i + 1u,
+                     s->fv_offset,
+                     s->ffs_offset,
+                     s->site_offset,
+                     s->movk_pd_offset,
+                     s->movk_pu_offset,
+                     (unsigned)s->base_reg,
+                     hisispi_pll1_state_name(s->state, s->already_patched, planned),
+                     s->already_patched ? " [ALREADY 2000 MHz]" : "");
+        }
+    }
+}
+
+static int cmd_patch_ncl(const hisispi_args_t *args) {
+    if (args->input_path != NULL || args->output_path != NULL) {
+        log_error("[hisispi] Error: -i/--input and -o/--output are not valid with 'patch-ncl'\n");
+        return args->verify ? 2 : 1;
+    }
+
+    if (args->dry_run && args->verify) {
+        log_error("[hisispi] Error: --dry-run and --verify cannot be used together\n");
+        return 2;
+    }
+
+    if (args->verify && args->backup_path != NULL) {
+        log_error("[hisispi] Error: --backup cannot be used with --verify\n");
+        return 2;
+    }
+
+    if (args->pll1_only && args->nic_pll1_2g) {
+        log_error("[hisispi] Error: --nic-pll1-2g and --pll1-only cannot be used together\n");
+        return args->verify ? 2 : 1;
+    }
+
+    if (args->pll1_only && args->default_speed_25g) {
+        log_error("[hisispi] Error: --pll1-only cannot be combined with --default-speed-25g / --set-default-25g\n");
+        return args->verify ? 2 : 1;
+    }
+
+    bool want_pll1 = args->nic_pll1_2g || args->pll1_only;
+
+    uint64_t def_offset = args->pll1_only
+                              ? (uint64_t)PATCH_NCL_FV_SCAN_MIN_OFFSET
+                              : (uint64_t)PATCH_NCL_REGION_OFFSET;
+    uint64_t offset = args->has_offset ? args->offset : def_offset;
+
+    uint64_t def_length;
+    if (args->pll1_only || args->nic_pll1_2g) {
+        def_length = (offset < (uint64_t)HISISPI_DEFAULT_SIZE)
+                         ? ((uint64_t)HISISPI_DEFAULT_SIZE - offset)
+                         : 0u;
+    } else {
+        def_length = (uint64_t)PATCH_NCL_REGION_SIZE;
+    }
+
+    uint64_t length = args->has_length ? args->length : def_length;
+
+    if (!validate_range(offset, length, true)) {
+        return args->verify ? 2 : 1;
+    }
+
+    if (!args->pll1_only) {
+        if (offset > (uint64_t)PATCH_NCL_REGION_OFFSET ||
+            offset + length < (uint64_t)PATCH_NCL_MIN_IMAGE_SIZE) {
+            log_error("[hisispi] Error: range [0x%llx, 0x%llx) must cover NCL region [0x%08x, 0x%08x)\n",
+                      (unsigned long long)offset,
+                      (unsigned long long)(offset + length),
+                      (unsigned)PATCH_NCL_REGION_OFFSET,
+                      (unsigned)PATCH_NCL_MIN_IMAGE_SIZE);
+            return args->verify ? 2 : 1;
+        }
+    }
+
+    if (want_pll1 && offset + length <= (uint64_t)PATCH_NCL_FV_SCAN_MIN_OFFSET) {
+        log_error("[hisispi] Error: range [0x%llx, 0x%llx) does not reach FV00 region (>= 0x%08x)\n",
+                  (unsigned long long)offset,
+                  (unsigned long long)(offset + length),
+                  (unsigned)PATCH_NCL_FV_SCAN_MIN_OFFSET);
+        return args->verify ? 2 : 1;
+    }
+
+    if (!args->dry_run && !args->verify && !check_safety_flag(args, "patch-ncl")) {
+        return 1;
+    }
+
+    HISI_SPI_FLASH_PROTOCOL *norp = locate_spi_protocol();
+    if (norp == NULL || norp->Read == NULL ||
+        (!args->dry_run && !args->verify && norp->EraseWrite == NULL)) {
+        if (norp != NULL) {
+            log_error("[hisispi] Error: HISI_SPI_FLASH_PROTOCOL missing required operations\n");
+        }
+        return args->verify ? 2 : 1;
+    }
+
+    int ret = args->verify ? 2 : 1;
+    uint8_t *orig_buf = (uint8_t *)pool_alloc((size_t)length);
+    uint8_t *work_buf = args->verify ? NULL : (uint8_t *)pool_alloc((size_t)length);
+    uint8_t *verify_buf = NULL;
+    if (orig_buf == NULL || (!args->verify && work_buf == NULL)) {
+        log_error("[hisispi] Error: out of memory allocating %llu-byte patch buffers\n",
+                  (unsigned long long)length);
+        goto cleanup;
+    }
+
+    log_info("[hisispi] Reading SPI NOR [0x%llx, 0x%llx) (%llu bytes) for %s...\n",
+             (unsigned long long)offset,
+             (unsigned long long)(offset + length),
+             (unsigned long long)length,
+             args->pll1_only ? "FV00 NIC_PLL1 scan"
+                             : (args->nic_pll1_2g ? "NCL 25G + FV00 NIC_PLL1 scan"
+                                                  : "D920L11 25G NCL scan"));
+
+    for (uint64_t done = 0; done < length; done += HISISPI_IO_CHUNK_SIZE) {
+        uint32_t cur_off = (uint32_t)(offset + done);
+        efi_status_t st = norp->Read(norp, cur_off, orig_buf + done, HISISPI_IO_CHUNK_SIZE);
+        if (EFI_ERROR(st)) {
+            log_error("[hisispi] Error: SPI Read failed at offset 0x%x: status=0x%016llx\n",
+                      cur_off, (unsigned long long)st);
+            goto cleanup;
+        }
+    }
+
+    patch_ncl_options_t opts;
+    memset(&opts, 0, sizeof(opts));
+    opts.dry_run = false;
+    opts.set_default_speed_25g = args->default_speed_25g;
+    opts.patch_nic_pll1_2g = args->nic_pll1_2g;
+    opts.pll1_only = args->pll1_only;
+
+    patch_ncl_report_t report;
+    memset(&report, 0, sizeof(report));
+
+    if (args->verify) {
+        int vrc = patch_ncl_verify_slice(orig_buf, (size_t)length, (size_t)offset, &opts, &report);
+        print_ncl_report(&report, want_pll1, args->pll1_only, false);
+        if (vrc == 0) {
+            log_ok("[hisispi] Verify PASSED: target patch state verified\n");
+            ret = 0;
+        } else if (vrc == 1) {
+            log_warn("[hisispi] Verify: target is NOT fully patched yet\n");
+            ret = 1;
+        } else {
+            log_error("[hisispi] Error: verify failed (invalid/corrupt or unsupported flash contents)\n");
+            ret = 2;
+        }
+        goto cleanup;
+    }
+
+    memcpy(work_buf, orig_buf, (size_t)length);
+
+    int patch_rc = patch_ncl_scan_and_patch_slice(
+        work_buf,
+        (size_t)length,
+        (size_t)offset,
+        &opts,
+        &report
+    );
+    print_ncl_report(&report, want_pll1, args->pll1_only, true);
+    if (patch_rc != 0) {
+        log_error("[hisispi] Error: patch-ncl scan/patch failed (rc=%d); flash was NOT modified\n",
+                  patch_rc);
+        goto cleanup;
+    }
+
+    uint64_t changed_blocks = 0;
+    for (uint64_t rel = 0; rel < length; rel += HISISPI_ERASE_BLOCK_SIZE) {
+        if (memcmp(orig_buf + rel, work_buf + rel, HISISPI_ERASE_BLOCK_SIZE) != 0) {
+            changed_blocks++;
+            log_verbose("[hisispi] 64 KiB block 0x%llx will be modified\n",
+                        (unsigned long long)(offset + rel));
+        }
+    }
+
+    uint64_t total_blocks = length / HISISPI_ERASE_BLOCK_SIZE;
+    log_info("[hisispi] Changed 64 KiB erase blocks: %llu / %llu\n",
+             (unsigned long long)changed_blocks,
+             (unsigned long long)total_blocks);
+
+    if (args->dry_run) {
+        log_ok("[hisispi] DRY-RUN complete: NCL slots=%zu%s, FV00 PLL1 sites=%zu, %llu x 64 KiB block(s) would change (flash untouched)\n",
+               report.slots_patched,
+               report.ncl_skipped ? " (skipped)" : "",
+               report.pll1_sites_patched,
+               (unsigned long long)changed_blocks);
+        ret = 0;
+        goto cleanup;
+    }
+
+    if (changed_blocks == 0) {
+        log_warn("[hisispi] No blocks changed; nothing to write to flash.\n");
+        ret = 0;
+        goto cleanup;
+    }
+
+    log_warn("\n================ DANGER: ONLINE NCL / PLL1 FLASH PATCH ================\n");
+    log_warn("  Flash range    : 0x%llx .. 0x%llx (%llu bytes)\n",
+             (unsigned long long)offset,
+             (unsigned long long)(offset + length),
+             (unsigned long long)length);
+    if (report.ncl_skipped) {
+        log_warn("  NCL slots      : skipped\n");
+    } else {
+        log_warn("  NCL slots      : %zu to patch (default_speed=%s)\n",
+                 report.slots_patched,
+                 args->default_speed_25g ? "25G (0x02)" : "unchanged (0x01)");
+    }
+    if (want_pll1) {
+        log_warn("  FV00 NIC_PLL1  : %zu / %zu site(s) to patch to 2000 MHz\n",
+                 report.pll1_sites_patched,
+                 report.pll1_sites_found);
+    }
+    log_warn("  Blocks to write: %llu / %llu (64 KiB erase blocks)\n",
+             (unsigned long long)changed_blocks,
+             (unsigned long long)total_blocks);
+    log_warn("  Backup file    : %s\n",
+             (args->backup_path != NULL) ? args->backup_path : "(NONE - strongly recommended!)");
+    log_warn("  Power loss or corruption during flashing can BRICK this board!\n");
+    log_warn("=======================================================================\n");
+
+    if (!confirm_dangerous_flash()) {
+        goto cleanup;
+    }
+
+    if (args->backup_path != NULL) {
+        log_info("[hisispi] Writing original flash snapshot to backup '%s'...\n",
+                 args->backup_path);
+        if (!write_buffer_to_file(args->backup_path, orig_buf, (size_t)length)) {
+            log_error("[hisispi] Error: backup failed; aborting BEFORE touching flash!\n");
+            goto cleanup;
+        }
+        log_ok("[hisispi] Backup saved to '%s'\n", args->backup_path);
+    }
+
+    verify_buf = (uint8_t *)pool_alloc(HISISPI_ERASE_BLOCK_SIZE);
+    if (verify_buf == NULL) {
+        log_error("[hisispi] Error: out of memory allocating verify buffer\n");
+        goto cleanup;
+    }
+
+    log_info("[hisispi] Writing %llu changed 64 KiB block(s) to SPI NOR...\n",
+             (unsigned long long)changed_blocks);
+    for (uint64_t rel = 0; rel < length; rel += HISISPI_ERASE_BLOCK_SIZE) {
+        if (memcmp(orig_buf + rel, work_buf + rel, HISISPI_ERASE_BLOCK_SIZE) == 0) {
+            continue;
+        }
+        uint32_t cur_off = (uint32_t)(offset + rel);
+        efi_status_t st = norp->EraseWrite(norp, cur_off, work_buf + rel, HISISPI_ERASE_BLOCK_SIZE);
+        if (EFI_ERROR(st)) {
+            log_error("[hisispi] CRITICAL: EraseWrite failed at offset 0x%x: status=0x%016llx\n",
+                      cur_off, (unsigned long long)st);
+            goto cleanup;
+        }
+        log_verbose("[hisispi] Patched 64 KiB block at 0x%x\n", cur_off);
+    }
+
+    log_info("[hisispi] Performing mandatory read-back verification of %llu written block(s)...\n",
+             (unsigned long long)changed_blocks);
+    for (uint64_t rel = 0; rel < length; rel += HISISPI_ERASE_BLOCK_SIZE) {
+        if (memcmp(orig_buf + rel, work_buf + rel, HISISPI_ERASE_BLOCK_SIZE) == 0) {
+            continue;
+        }
+        uint32_t cur_off = (uint32_t)(offset + rel);
+        efi_status_t st = norp->Read(norp, cur_off, verify_buf, HISISPI_ERASE_BLOCK_SIZE);
+        if (EFI_ERROR(st)) {
+            log_error("[hisispi] CRITICAL: read-back failed at offset 0x%x: status=0x%016llx\n",
+                      cur_off, (unsigned long long)st);
+            goto cleanup;
+        }
+        if (memcmp(verify_buf, work_buf + rel, HISISPI_ERASE_BLOCK_SIZE) != 0) {
+            for (uint32_t i = 0; i < HISISPI_ERASE_BLOCK_SIZE; i++) {
+                if (verify_buf[i] != work_buf[rel + i]) {
+                    log_error("[hisispi] CRITICAL READ-BACK VERIFY FAILURE at flash offset 0x%llx: "
+                              "expected 0x%02x, actual 0x%02x! DO NOT REBOOT before restoring backup!\n",
+                              (unsigned long long)(offset + rel + i),
+                              (unsigned)work_buf[rel + i],
+                              (unsigned)verify_buf[i]);
+                    goto cleanup;
+                }
+            }
+        }
+    }
+
+    log_ok("[hisispi] Patch applied and verified (NCL slots=%zu, FV00 PLL1 sites=%zu, %llu x 64 KiB block(s) updated)\n",
+           report.slots_patched, report.pll1_sites_patched, (unsigned long long)changed_blocks);
+    ret = 0;
+
+cleanup:
+    pool_free(verify_buf);
+    pool_free(work_buf);
+    pool_free(orig_buf);
+    return ret;
+}
+
+static bool hisispi_argv_has_verify(int argc, char **argv) {
+    if (argv == NULL) {
+        return false;
+    }
+    for (int i = 1; i < argc; i++) {
+        if (argv[i] == NULL) {
+            continue;
+        }
+        if (strcmp(argv[i], "--") == 0) {
+            break;
+        }
+        if (strcmp(argv[i], "--verify") == 0 ||
+            strncmp(argv[i], "--verify=", 9u) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
 int hisispi_run(int argc, char **argv) {
     log_set_level(LOG_LEVEL_NORMAL);
 
@@ -923,6 +1504,8 @@ int hisispi_run(int argc, char **argv) {
         print_usage();
         return 0;
     }
+
+    int parse_err_rc = hisispi_argv_has_verify(argc, argv) ? 2 : 1;
 
     hisispi_args_t args;
     memset(&args, 0, sizeof(args));
@@ -948,7 +1531,7 @@ int hisispi_run(int argc, char **argv) {
                 if (!cli_parse_u64_size(opt_arg, &args.offset)) {
                     log_error("[hisispi] Error: invalid --offset value '%s'\n",
                               opt_arg ? opt_arg : "");
-                    return 1;
+                    return parse_err_rc;
                 }
                 args.has_offset = true;
                 break;
@@ -956,7 +1539,7 @@ int hisispi_run(int argc, char **argv) {
                 if (!cli_parse_u64_size(opt_arg, &args.length)) {
                     log_error("[hisispi] Error: invalid --length value '%s'\n",
                               opt_arg ? opt_arg : "");
-                    return 1;
+                    return parse_err_rc;
                 }
                 args.has_length = true;
                 break;
@@ -975,36 +1558,48 @@ int hisispi_run(int argc, char **argv) {
             case OPT_SAFETY_BRICK:
                 args.safety_confirmed = true;
                 break;
+            case OPT_DEFAULT_SPEED_25G:
+                args.default_speed_25g = true;
+                break;
+            case OPT_NIC_PLL1_2G:
+                args.nic_pll1_2g = true;
+                break;
+            case OPT_PLL1_ONLY:
+                args.pll1_only = true;
+                break;
+            case OPT_VERIFY:
+                args.verify = true;
+                break;
             case CLI_RESULT_POSITIONAL:
                 if (args.subcmd == NULL) {
                     args.subcmd = opt_arg;
                 } else {
                     log_error("[hisispi] Error: unexpected positional argument '%s'\n",
                               opt_arg ? opt_arg : "");
-                    return 1;
+                    return parse_err_rc;
                 }
                 break;
             case CLI_RESULT_UNKNOWN:
                 log_error("[hisispi] Error: unknown option '%s'\n",
                           parser.err_opt ? parser.err_opt : "");
-                return 1;
+                return parse_err_rc;
             case CLI_RESULT_MISSING_ARG:
                 log_error("[hisispi] Error: option '%s' requires an argument\n",
                           parser.err_opt ? parser.err_opt : "");
-                return 1;
+                return parse_err_rc;
             case CLI_RESULT_UNEXPECTED_ARG:
                 log_error("[hisispi] Error: option '%s' does not accept an argument\n",
                           parser.err_opt ? parser.err_opt : "");
-                return 1;
+                return parse_err_rc;
             default:
                 log_error("[hisispi] Error: CLI parse failure (%d)\n", id);
-                return 1;
+                return parse_err_rc;
         }
     }
 
     if (args.subcmd == NULL) {
         log_error("[hisispi] Error: missing subcommand (use --help for usage)\n");
-        return 1;
+        return parse_err_rc;
     }
 
     uint64_t midr = arch_read_midr_el1();
@@ -1013,7 +1608,16 @@ int hisispi_run(int argc, char **argv) {
                   "(expected Hi1620 0x%08llx)\n",
                   (unsigned long long)midr,
                   (unsigned long long)HI1620_MIDR_VALUE);
-        return 1;
+        return args.verify ? 2 : 1;
+    }
+
+    if (strcmp(args.subcmd, "patch-ncl") == 0) {
+        return cmd_patch_ncl(&args);
+    }
+
+    if (args.nic_pll1_2g || args.pll1_only || args.verify || args.default_speed_25g) {
+        log_error("[hisispi] Error: --default-speed-25g, --nic-pll1-2g, --pll1-only, and --verify are only valid with 'patch-ncl'\n");
+        return args.verify ? 2 : 1;
     }
 
     if (strcmp(args.subcmd, "read") == 0) {
@@ -1029,7 +1633,7 @@ int hisispi_run(int argc, char **argv) {
         return cmd_patch_el3(&args);
     }
 
-    log_error("[hisispi] Error: unknown subcommand '%s' (expected read, verify, write, or patch-el3)\n",
+    log_error("[hisispi] Error: unknown subcommand '%s' (expected read, verify, write, patch-el3, or patch-ncl)\n",
               args.subcmd);
     return 1;
 }

@@ -2,6 +2,7 @@
 #include "mock_uefi.h"
 #include "hi1620/hob_ddrc.h"
 #include "hi1620/patch_el3.h"
+#include "hi1620/patch_ncl.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -13,10 +14,133 @@ extern int hisispi_run(int argc, char **argv);
 #define TEST_BLOCK_SIZE (64u * 1024u)
 #define TEST_SAFETY_FLAG "--i-am-really-sure-this-can-brick-my-board"
 
+static void write_le16(uint8_t *p, uint16_t v) {
+    p[0] = (uint8_t)(v & 0xFFu);
+    p[1] = (uint8_t)((v >> 8) & 0xFFu);
+}
+
+static void write_le32(uint8_t *p, uint32_t v) {
+    p[0] = (uint8_t)(v & 0xFFu);
+    p[1] = (uint8_t)((v >> 8) & 0xFFu);
+    p[2] = (uint8_t)((v >> 16) & 0xFFu);
+    p[3] = (uint8_t)((v >> 24) & 0xFFu);
+}
+
 static void write_le64(uint8_t *p, uint64_t v) {
     for (size_t i = 0; i < 8; i++) {
         p[i] = (uint8_t)((v >> (i * 8u)) & 0xFFu);
     }
+}
+
+static uint32_t encode_bl_insn(size_t from_off, size_t to_off) {
+    int64_t delta = ((int64_t)to_off - (int64_t)from_off) / 4;
+    return 0x94000000u | ((uint32_t)delta & 0x03FFFFFFu);
+}
+
+static void finalize_ffs_hdr_checksum(uint8_t *ffs, size_t hdr_size) {
+    ffs[16] = 0u;
+    uint8_t sum = 0u;
+    for (size_t i = 0u; i < hdr_size; i++) {
+        if (i == 17u || i == 23u) {
+            continue;
+        }
+        sum = (uint8_t)(sum + ffs[i]);
+    }
+    ffs[16] = (uint8_t)(0u - sum);
+}
+
+static void emit_fv00_pll1_fixture(uint8_t *flash, size_t fv_off, size_t fv_len) {
+    memset(flash + fv_off, 0xFF, fv_len);
+    uint8_t *fv = flash + fv_off;
+    memset(fv, 0x00, 0x48u);
+    write_le64(fv + 0x20u, (uint64_t)fv_len);
+    memcpy(fv + 0x28u, "_FVH", 4u);
+    write_le32(fv + 0x2Cu, 0x000CFEFFu);
+    write_le16(fv + 0x30u, 0x0048u);
+    write_le32(fv + 0x38u, (uint32_t)(fv_len / 0x10000u));
+    write_le32(fv + 0x3Cu, 0x00010000u);
+
+    uint32_t sum = 0u;
+    for (size_t i = 0; i < 0x48u; i += 2u) {
+        sum += (uint32_t)fv[i] | ((uint32_t)fv[i + 1u] << 8);
+    }
+    write_le16(fv + 0x32u, (uint16_t)((0x10000u - (sum & 0xFFFFu)) & 0xFFFFu));
+
+    /* FFS[0]: PAD (+0x48..+0xFE8) */
+    uint8_t *ffs0 = fv + 0x48u;
+    memset(ffs0, 0xFF, 24u);
+    ffs0[17] = 0xAAu;
+    ffs0[18] = 0xF0u;
+    ffs0[19] = 0x00u;
+    ffs0[20] = 0xA0u;
+    ffs0[21] = 0x0Fu;
+    ffs0[22] = 0x00u;
+    ffs0[23] = 0xF8u;
+    finalize_ffs_hdr_checksum(ffs0, 24u);
+
+    /* FFS[1]: SEC (+0xFE8, size 0x10000, FFS_ATTRIB_CHECKSUM=0) */
+    size_t ffs1_off = fv_off + 0x0FE8u;
+    size_t ffs1_size = 0x10000u;
+    uint8_t *ffs1 = flash + ffs1_off;
+    memset(ffs1, 0x00, ffs1_size);
+    ffs1[17] = 0xAAu;
+    ffs1[18] = 0x03u;
+    ffs1[19] = 0x28u;
+    ffs1[20] = (uint8_t)(ffs1_size & 0xFFu);
+    ffs1[21] = (uint8_t)((ffs1_size >> 8) & 0xFFu);
+    ffs1[22] = (uint8_t)((ffs1_size >> 16) & 0xFFu);
+    ffs1[23] = 0xF8u;
+    finalize_ffs_hdr_checksum(ffs1, 24u);
+
+    /* Section 0: EFI_SECTION_TE (0x12) */
+    size_t sec_off = ffs1_off + 24u;
+    size_t sec_size = ffs1_size - 24u;
+    flash[sec_off + 0u] = (uint8_t)(sec_size & 0xFFu);
+    flash[sec_off + 1u] = (uint8_t)((sec_size >> 8) & 0xFFu);
+    flash[sec_off + 2u] = (uint8_t)((sec_size >> 16) & 0xFFu);
+    flash[sec_off + 3u] = 0x12u;
+
+    size_t base = fv_off + 0x3000u;
+    size_t wfn = base - 0x400u;
+    size_t dfn = base - 0x200u;
+
+    /* PLL0 (x19): 0x06280501 -> 0x04280501 */
+    write_le32(flash + base + 0u,  0x5280A021u);
+    write_le32(flash + base + 4u,  PATCH_NCL_INSN_MOVK_PD_1G);
+    write_le32(flash + base + 8u,  0xAA1303E0u);
+    write_le32(flash + base + 12u, encode_bl_insn(base + 12u, wfn));
+    write_le32(flash + base + 16u, 0xD2800020u);
+    write_le32(flash + base + 20u, encode_bl_insn(base + 20u, dfn));
+    write_le32(flash + base + 24u, 0x5280A021u);
+    write_le32(flash + base + 28u, PATCH_NCL_INSN_MOVK_PU_1G);
+    write_le32(flash + base + 32u, 0xAA1303E0u);
+    write_le32(flash + base + 36u, encode_bl_insn(base + 36u, wfn));
+
+    /* PLL1 (x24): 0x06280501 -> 0x04280501 (target!) */
+    size_t p1 = base + 80u;
+    write_le32(flash + p1 + 0u,  0x5280A021u);
+    write_le32(flash + p1 + 4u,  PATCH_NCL_INSN_MOVK_PD_1G);
+    write_le32(flash + p1 + 8u,  0xAA1803E0u);
+    write_le32(flash + p1 + 12u, encode_bl_insn(p1 + 12u, wfn));
+    write_le32(flash + p1 + 16u, 0xD2800020u);
+    write_le32(flash + p1 + 20u, encode_bl_insn(p1 + 20u, dfn));
+    write_le32(flash + p1 + 24u, 0x5280A021u);
+    write_le32(flash + p1 + 28u, PATCH_NCL_INSN_MOVK_PU_1G);
+    write_le32(flash + p1 + 32u, 0xAA1803E0u);
+    write_le32(flash + p1 + 36u, encode_bl_insn(p1 + 36u, wfn));
+
+    /* IO PLL (x23): 0x06280601 -> 0x04280601 */
+    size_t io = p1 + 40u;
+    write_le32(flash + io + 0u,  0x5280C021u);
+    write_le32(flash + io + 4u,  PATCH_NCL_INSN_MOVK_PD_1G);
+    write_le32(flash + io + 8u,  0xAA1703E0u);
+    write_le32(flash + io + 12u, encode_bl_insn(io + 12u, wfn));
+    write_le32(flash + io + 16u, 0xD2800020u);
+    write_le32(flash + io + 20u, encode_bl_insn(io + 20u, dfn));
+    write_le32(flash + io + 24u, 0x5280C021u);
+    write_le32(flash + io + 28u, PATCH_NCL_INSN_MOVK_PU_1G);
+    write_le32(flash + io + 32u, 0xAA1703E0u);
+    write_le32(flash + io + 36u, encode_bl_insn(io + 36u, wfn));
 }
 
 static void write_test_file(const char *path, const uint8_t *data, size_t len) {
@@ -383,6 +507,447 @@ static void test_hisispi_patch_el3_dry_run_and_apply(void) {
     ASSERT_UINT_EQ(mock_uefi_live_pool_allocs(), 0u);
 }
 
+static void build_synthetic_ncl_slot(uint8_t *slot) {
+    static const uint8_t sfp_0_10[88] = {
+        0x02u, 0x08u, 0x01u, 0x00u, 0xECu, 0x76u, 0x03u, 0x00u,
+        0x02u, 0x08u, 0x03u, 0x00u, 0xE0u, 0x70u, 0x03u, 0x00u,
+        0x02u, 0x08u, 0x01u, 0x00u, 0xE0u, 0x70u, 0x03u, 0x00u,
+        0x02u, 0x08u, 0x01u, 0x00u, 0xE0u, 0x70u, 0x03u, 0x00u,
+        0x02u, 0x08u, 0x03u, 0x00u, 0xECu, 0x76u, 0x03u, 0x00u,
+        0x02u, 0x08u, 0x01u, 0x00u, 0xECu, 0x76u, 0x03u, 0x00u,
+        0x02u, 0x08u, 0x01u, 0x00u, 0xECu, 0x76u, 0x03u, 0x00u,
+        0x02u, 0x06u, 0x03u, 0x00u, 0x0Cu, 0x06u, 0x00u, 0x00u,
+        0x02u, 0x06u, 0x03u, 0x00u, 0x0Cu, 0x06u, 0x00u, 0x00u,
+        0x02u, 0x06u, 0x03u, 0x00u, 0x0Cu, 0x06u, 0x00u, 0x00u,
+        0x02u, 0x06u, 0x03u, 0x00u, 0x0Cu, 0x06u, 0x00u, 0x00u,
+    };
+    static const uint8_t sfp_25g_unp[56] = {
+        0x02u, 0x05u, 0x03u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u,
+        0x02u, 0x05u, 0x03u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u,
+        0x02u, 0x05u, 0x01u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u,
+        0x02u, 0x05u, 0x01u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u,
+        0x02u, 0x05u, 0x03u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u,
+        0x02u, 0x05u, 0x01u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u,
+        0x02u, 0x05u, 0x01u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u,
+    };
+    static const uint8_t sfp_18_22[40] = {
+        0x02u, 0x04u, 0x03u, 0x00u, 0x0Cu, 0x00u, 0x00u, 0x00u,
+        0x02u, 0x04u, 0x03u, 0x00u, 0x0Cu, 0x00u, 0x00u, 0x00u,
+        0x02u, 0x04u, 0x03u, 0x00u, 0x0Cu, 0x00u, 0x00u, 0x00u,
+        0x02u, 0x04u, 0x03u, 0x00u, 0x0Cu, 0x00u, 0x00u, 0x00u,
+        0x02u, 0x03u, 0x03u, 0x00u, 0x03u, 0x00u, 0x00u, 0x00u,
+    };
+    static const uint8_t sfp_fb_unp[8] = {
+        0x02u, 0x03u, 0x03u, 0x00u, 0x0Fu, 0x00u, 0x00u, 0x00u,
+    };
+
+    memset(slot, 0x00, PATCH_NCL_DATA_SIZE);
+    memset(slot + PATCH_NCL_DATA_SIZE, 0xFF, PATCH_NCL_SLOT_SIZE - PATCH_NCL_DATA_SIZE);
+    slot[0] = 0x18u;
+    slot[PATCH_NCL_PORT0_TC_COUNT_OFF] = 0x04u;
+    slot[PATCH_NCL_PORT0_TQP_DESC_OFF + 1u] = 0x04u; /* 0x0400 */
+    slot[PATCH_NCL_PORT0_PHY_ADDR_OFF] = PATCH_NCL_PHY_NONE;
+    slot[PATCH_NCL_PORT0_MEDIA_TYPE_OFF] = PATCH_NCL_MEDIA_FIBER;
+    slot[PATCH_NCL_PORT0_RX_BUF_LEN_OFF + 1u] = 0x08u; /* 0x0800 */
+    slot[PATCH_NCL_PORT0_DEF_SPEED_OFF] = PATCH_NCL_SPEED_DEFAULT_10G;
+    slot[PATCH_NCL_PORT0_SPEED_ABIL_OFF] = 0x03u;
+    slot[PATCH_NCL_SERDES_EQ_MODE0_OFF] = PATCH_NCL_SERDES_EQ_MODE_CABLE;
+    slot[PATCH_NCL_SERDES_EQ_GRP4_25G_W2] = 0xFEu;
+    slot[PATCH_NCL_SERDES_EQ_GRP4_25G_W2 + 1u] = 0x01u;
+    slot[PATCH_NCL_SERDES_EQ_GRP4_25G_W2 + 2u] = 0x6Eu;
+    memcpy(slot + PATCH_NCL_SFP_MAC0_ENTRIES_OFF, sfp_0_10, sizeof(sfp_0_10));
+    memcpy(slot + PATCH_NCL_SFP_MAC0_25G_OFF, sfp_25g_unp, sizeof(sfp_25g_unp));
+    memcpy(slot + PATCH_NCL_SFP_MAC0_18_22_OFF, sfp_18_22, sizeof(sfp_18_22));
+    memcpy(slot + PATCH_NCL_SFP_MAC0_FALLBACK_OFF, sfp_fb_unp, sizeof(sfp_fb_unp));
+}
+
+static void test_hisispi_patch_ncl_dry_run_and_apply(void) {
+    const char *bak_path = "/tmp/hisispi_t_ncl_bak.bin";
+    remove(bak_path);
+
+    const size_t ncl_flash_sz = PATCH_NCL_MIN_IMAGE_SIZE;
+    mock_uefi_reset();
+    mock_set_midr_el1(HI1620_MIDR_VALUE);
+    mock_spi_init(ncl_flash_sz, 0xFFu);
+
+    size_t flash_sz = 0;
+    uint8_t *flash = mock_spi_buf(&flash_sz);
+    ASSERT_NOT_NULL(flash);
+    ASSERT_UINT_EQ(flash_sz, ncl_flash_sz);
+
+    for (size_t i = 0; i < PATCH_NCL_SLOT_COUNT; i++) {
+        build_synthetic_ncl_slot(flash + PATCH_NCL_REGION_OFFSET + i * PATCH_NCL_SLOT_SIZE);
+    }
+
+    uint8_t *orig_ncl = (uint8_t *)malloc(PATCH_NCL_REGION_SIZE);
+    ASSERT_NOT_NULL(orig_ncl);
+    memcpy(orig_ncl, flash + PATCH_NCL_REGION_OFFSET, PATCH_NCL_REGION_SIZE);
+
+    /* 1) --dry-run succeeds without safety flag, 0 writes, flash untouched */
+    char *argv_dry[] = { "hisispi.efi", "patch-ncl", "--dry-run", "-q" };
+    ASSERT_EQ(hisispi_run(4, argv_dry), 0);
+    ASSERT_UINT_EQ(mock_spi_write_count(), 0u);
+    ASSERT_MEM_EQ(flash + PATCH_NCL_REGION_OFFSET, orig_ncl, PATCH_NCL_REGION_SIZE);
+
+    /* 2) Missing safety flag -> fails, 0 writes */
+    char *argv_no_flag[] = { "hisispi.efi", "patch-ncl", "-q" };
+    ASSERT_NE(hisispi_run(3, argv_no_flag), 0);
+    ASSERT_UINT_EQ(mock_spi_write_count(), 0u);
+
+    /* 3) Apply with safety flag + backup + double confirmation (default 256K NCL region) */
+    mock_conin_push_string("YES\rFLASH\r");
+    char *argv_apply[] = {
+        "hisispi.efi", "patch-ncl",
+        "--backup", (char *)bak_path,
+        TEST_SAFETY_FLAG, "-q"
+    };
+    ASSERT_EQ(hisispi_run(6, argv_apply), 0);
+    ASSERT_UINT_EQ(mock_spi_write_count(), 4u);
+
+    /* Backup file must match original 256 KiB NCL region */
+    uint8_t *bak_buf = (uint8_t *)malloc(PATCH_NCL_REGION_SIZE);
+    ASSERT_NOT_NULL(bak_buf);
+    read_test_file(bak_path, bak_buf, PATCH_NCL_REGION_SIZE);
+    ASSERT_MEM_EQ(bak_buf, orig_ncl, PATCH_NCL_REGION_SIZE);
+    free(bak_buf);
+
+    /* Verify patched flash via patch_ncl_verify_image -> 0 */
+    patch_ncl_report_t report;
+    memset(&report, 0, sizeof(report));
+    ASSERT_EQ(patch_ncl_verify_image(flash, flash_sz, &report), 0);
+    ASSERT_UINT_EQ(report.slots_found, 4u);
+    ASSERT_UINT_EQ(report.slots_already_patched, 4u);
+
+    free(orig_ncl);
+    remove(bak_path);
+    ASSERT_UINT_EQ(mock_uefi_live_pool_allocs(), 0u);
+}
+
+static void test_hisispi_patch_ncl_pll1_only_and_verify(void) {
+    const size_t full_flash_sz = 16u * 1024u * 1024u;
+    mock_uefi_reset();
+    mock_set_midr_el1(HI1620_MIDR_VALUE);
+    mock_spi_init(full_flash_sz, 0xFFu);
+
+    size_t flash_sz = 0;
+    uint8_t *flash = mock_spi_buf(&flash_sz);
+    ASSERT_NOT_NULL(flash);
+    ASSERT_UINT_EQ(flash_sz, full_flash_sz);
+
+    for (size_t i = 0; i < PATCH_NCL_SLOT_COUNT; i++) {
+        build_synthetic_ncl_slot(flash + PATCH_NCL_REGION_OFFSET + i * PATCH_NCL_SLOT_SIZE);
+    }
+    emit_fv00_pll1_fixture(flash, 0x800000u, 0x60000u);
+
+    uint8_t *orig_ncl = (uint8_t *)malloc(PATCH_NCL_REGION_SIZE);
+    ASSERT_NOT_NULL(orig_ncl);
+    memcpy(orig_ncl, flash + PATCH_NCL_REGION_OFFSET, PATCH_NCL_REGION_SIZE);
+
+    /* 1) --verify --pll1-only returns 1 (unpatched), 0 writes */
+    char *argv_v1[] = { "hisispi.efi", "patch-ncl", "--verify", "--pll1-only", "-q" };
+    ASSERT_EQ(hisispi_run(5, argv_v1), 1);
+    ASSERT_UINT_EQ(mock_spi_write_count(), 0u);
+
+    /* 2) Mutual exclusion: --pll1-only + --default-speed-25g rejected */
+    char *argv_bad[] = {
+        "hisispi.efi", "patch-ncl", "--pll1-only", "--default-speed-25g", "--dry-run", "-q"
+    };
+    ASSERT_NE(hisispi_run(6, argv_bad), 0);
+    ASSERT_UINT_EQ(mock_spi_write_count(), 0u);
+
+    /* 3) --pll1-only --dry-run succeeds, 0 writes */
+    char *argv_dry[] = { "hisispi.efi", "patch-ncl", "--pll1-only", "--dry-run", "-q" };
+    ASSERT_EQ(hisispi_run(5, argv_dry), 0);
+    ASSERT_UINT_EQ(mock_spi_write_count(), 0u);
+
+    /* 4) Apply --pll1-only: MUST erase/write strictly 1 single 64 KiB block (0x800000)! */
+    mock_conin_push_string("YES\rFLASH\r");
+    char *argv_apply[] = {
+        "hisispi.efi", "patch-ncl", "--pll1-only", TEST_SAFETY_FLAG, "-q"
+    };
+    ASSERT_EQ(hisispi_run(5, argv_apply), 0);
+    ASSERT_UINT_EQ(mock_spi_write_count(), 1u);
+
+    /* NCL must remain completely untouched. */
+    ASSERT_MEM_EQ(flash + PATCH_NCL_REGION_OFFSET, orig_ncl, PATCH_NCL_REGION_SIZE);
+
+    /* 5) --verify --pll1-only now returns 0, while NCL-only --verify still returns 1. */
+    ASSERT_EQ(hisispi_run(5, argv_v1), 0);
+    char *argv_vncl[] = { "hisispi.efi", "patch-ncl", "--verify", "-q" };
+    ASSERT_EQ(hisispi_run(4, argv_vncl), 1);
+
+    free(orig_ncl);
+    ASSERT_UINT_EQ(mock_uefi_live_pool_allocs(), 0u);
+}
+
+static void test_hisispi_patch_ncl_nic_pll1_2g_and_dual_fv(void) {
+    const size_t full_flash_sz = 16u * 1024u * 1024u;
+    mock_uefi_reset();
+    mock_set_midr_el1(HI1620_MIDR_VALUE);
+    mock_spi_init(full_flash_sz, 0xFFu);
+
+    size_t flash_sz = 0;
+    uint8_t *flash = mock_spi_buf(&flash_sz);
+    ASSERT_NOT_NULL(flash);
+
+    /* Case A: D920L11 4 NCL slots + single FV00 at 0x800000 -> strictly 5 x 64 KiB blocks written! */
+    for (size_t i = 0; i < PATCH_NCL_SLOT_COUNT; i++) {
+        build_synthetic_ncl_slot(flash + PATCH_NCL_REGION_OFFSET + i * PATCH_NCL_SLOT_SIZE);
+    }
+    emit_fv00_pll1_fixture(flash, 0x800000u, 0x60000u);
+
+    char *argv_v2g[] = { "hisispi.efi", "patch-ncl", "--verify", "--nic-pll1-2g", "-q" };
+    ASSERT_EQ(hisispi_run(5, argv_v2g), 1);
+
+    mock_conin_push_string("YES\rFLASH\r");
+    char *argv_apply_2g[] = {
+        "hisispi.efi", "patch-ncl", "--nic-pll1-2g", TEST_SAFETY_FLAG, "-q"
+    };
+    ASSERT_EQ(hisispi_run(5, argv_apply_2g), 0);
+    ASSERT_UINT_EQ(mock_spi_write_count(), 5u); /* 4 NCL blocks + 1 FV00 block */
+    ASSERT_EQ(hisispi_run(5, argv_v2g), 0);
+
+    /* Case B: Copper NCL + dual FV00 at 0x800000 and 0xC00000 -> strictly 2 x 64 KiB blocks written! */
+    mock_uefi_reset();
+    mock_set_midr_el1(HI1620_MIDR_VALUE);
+    mock_spi_init(full_flash_sz, 0xFFu);
+    flash = mock_spi_buf(&flash_sz);
+    ASSERT_NOT_NULL(flash);
+
+    uint8_t *s0 = flash + PATCH_NCL_REGION_OFFSET;
+    build_synthetic_ncl_slot(s0);
+    s0[PATCH_NCL_PORT0_PHY_ADDR_OFF] = 0x01u;
+    s0[PATCH_NCL_PORT0_MEDIA_TYPE_OFF] = PATCH_NCL_MEDIA_COPPER;
+    s0[PATCH_NCL_PORT0_DEF_SPEED_OFF] = PATCH_NCL_SPEED_DEFAULT_1G;
+    write_le16(s0 + PATCH_NCL_PORT0_SPEED_ABIL_OFF, 0x00C1u);
+
+    emit_fv00_pll1_fixture(flash, 0x800000u, 0xA0000u);
+    emit_fv00_pll1_fixture(flash, 0xC00000u, 0xA0000u);
+
+    ASSERT_EQ(hisispi_run(5, argv_v2g), 1);
+    mock_conin_push_string("YES\rFLASH\r");
+    ASSERT_EQ(hisispi_run(5, argv_apply_2g), 0);
+    ASSERT_UINT_EQ(mock_spi_write_count(), 2u); /* 0x800000 and 0xC00000 only */
+    ASSERT_EQ(hisispi_run(5, argv_v2g), 0);
+
+    ASSERT_UINT_EQ(mock_uefi_live_pool_allocs(), 0u);
+}
+
+static void test_hisispi_backup_protections_and_failures(void) {
+    const char *in_path = "/tmp/hisispi_t_bakprot_in.bin";
+    const char *existing_bak = "/tmp/hisispi_t_bakprot_existing.bin";
+    const char *bad_bak = "/tmp/hisispi_nonexistent_dir_xyz/bak.bin";
+    const char *sentinel = "DO-NOT-OVERWRITE-BACKUP-SENTINEL";
+    const size_t sentinel_len = strlen(sentinel);
+
+    remove(in_path);
+    remove(existing_bak);
+    write_test_file(existing_bak, (const uint8_t *)sentinel, sentinel_len);
+
+    uint8_t *in_data = (uint8_t *)malloc(TEST_BLOCK_SIZE);
+    ASSERT_NOT_NULL(in_data);
+    memset(in_data, 0x42, TEST_BLOCK_SIZE);
+    write_test_file(in_path, in_data, TEST_BLOCK_SIZE);
+    free(in_data);
+
+    /* 1) write --backup refuses existing file without deleting/truncating it, 0 SPI writes */
+    mock_uefi_reset();
+    mock_set_midr_el1(HI1620_MIDR_VALUE);
+    mock_spi_init(TEST_FLASH_SIZE, 0xAAu);
+
+    mock_conin_push_string("YES\rFLASH\r");
+    char *argv_wr_exists[] = {
+        "hisispi.efi", "write", "-i", (char *)in_path,
+        "--backup", (char *)existing_bak, TEST_SAFETY_FLAG, "-q"
+    };
+    ASSERT_NE(hisispi_run(8, argv_wr_exists), 0);
+    ASSERT_UINT_EQ(mock_spi_write_count(), 0u);
+
+    uint8_t check_buf[64];
+    read_test_file(existing_bak, check_buf, sentinel_len);
+    ASSERT_MEM_EQ(check_buf, sentinel, sentinel_len);
+
+    /* 2) patch-el3 --backup refuses existing file and leaves it intact, 0 SPI writes */
+    size_t flash_sz = 0;
+    uint8_t *flash = mock_spi_buf(&flash_sz);
+    ASSERT_NOT_NULL(flash);
+    build_synthetic_fip(flash, flash_sz, 0x10000u);
+
+    mock_conin_push_string("YES\rFLASH\r");
+    char *argv_el3_exists[] = {
+        "hisispi.efi", "patch-el3", "--length", "256K",
+        "--backup", (char *)existing_bak, TEST_SAFETY_FLAG, "-q"
+    };
+    ASSERT_NE(hisispi_run(8, argv_el3_exists), 0);
+    ASSERT_UINT_EQ(mock_spi_write_count(), 0u);
+    read_test_file(existing_bak, check_buf, sentinel_len);
+    ASSERT_MEM_EQ(check_buf, sentinel, sentinel_len);
+
+    /* 3) patch-ncl --backup refuses existing file AND fails on bad path, 0 SPI writes */
+    mock_uefi_reset();
+    mock_set_midr_el1(HI1620_MIDR_VALUE);
+    mock_spi_init(PATCH_NCL_MIN_IMAGE_SIZE, 0xFFu);
+    flash = mock_spi_buf(&flash_sz);
+    ASSERT_NOT_NULL(flash);
+    for (size_t i = 0; i < PATCH_NCL_SLOT_COUNT; i++) {
+        build_synthetic_ncl_slot(flash + PATCH_NCL_REGION_OFFSET + i * PATCH_NCL_SLOT_SIZE);
+    }
+
+    mock_conin_push_string("YES\rFLASH\r");
+    char *argv_ncl_exists[] = {
+        "hisispi.efi", "patch-ncl",
+        "--backup", (char *)existing_bak, TEST_SAFETY_FLAG, "-q"
+    };
+    ASSERT_NE(hisispi_run(6, argv_ncl_exists), 0);
+    ASSERT_UINT_EQ(mock_spi_write_count(), 0u);
+    read_test_file(existing_bak, check_buf, sentinel_len);
+    ASSERT_MEM_EQ(check_buf, sentinel, sentinel_len);
+
+    mock_conin_push_string("YES\rFLASH\r");
+    char *argv_ncl_badbak[] = {
+        "hisispi.efi", "patch-ncl",
+        "--backup", (char *)bad_bak, TEST_SAFETY_FLAG, "-q"
+    };
+    ASSERT_NE(hisispi_run(6, argv_ncl_badbak), 0);
+    ASSERT_UINT_EQ(mock_spi_write_count(), 0u);
+
+    /* 4) Confirmation abort (NO) on patch-ncl -> 0 SPI writes */
+    mock_conin_push_string("NO\r");
+    char *argv_ncl_apply[] = {
+        "hisispi.efi", "patch-ncl", TEST_SAFETY_FLAG, "-q"
+    };
+    ASSERT_NE(hisispi_run(4, argv_ncl_apply), 0);
+    ASSERT_UINT_EQ(mock_spi_write_count(), 0u);
+
+    /* 5) Flash read-back verify failure on patch-ncl when SPI corrupts writes */
+    mock_spi_set_corrupt_write(true);
+    mock_conin_push_string("YES\rFLASH\r");
+    ASSERT_NE(hisispi_run(4, argv_ncl_apply), 0);
+
+    remove(in_path);
+    remove(existing_bak);
+    ASSERT_UINT_EQ(mock_uefi_live_pool_allocs(), 0u);
+}
+
+static void test_hisispi_cli_validation_verify_codes_and_offset0(void) {
+    const size_t full_flash_sz = 16u * 1024u * 1024u;
+    mock_uefi_reset();
+    mock_set_midr_el1(HI1620_MIDR_VALUE);
+    mock_spi_init(full_flash_sz, 0xFFu);
+
+    /* 1) Reject -i/-o on patch-ncl and patch-el3 */
+    char *argv_ncl_in[] = { "hisispi.efi", "patch-ncl", "-i", "in.bin", "--dry-run", "-q" };
+    ASSERT_EQ(hisispi_run(6, argv_ncl_in), 1);
+    char *argv_ncl_out[] = { "hisispi.efi", "patch-ncl", "-o", "out.bin", "--dry-run", "-q" };
+    ASSERT_EQ(hisispi_run(6, argv_ncl_out), 1);
+    char *argv_ncl_vin[] = { "hisispi.efi", "patch-ncl", "--verify", "-i", "in.bin", "-q" };
+    ASSERT_EQ(hisispi_run(6, argv_ncl_vin), 2);
+    char *argv_el3_in[] = { "hisispi.efi", "patch-el3", "-i", "in.bin", "--dry-run", "-q" };
+    ASSERT_EQ(hisispi_run(6, argv_el3_in), 1);
+    char *argv_el3_out[] = { "hisispi.efi", "patch-el3", "-o", "out.bin", "--dry-run", "-q" };
+    ASSERT_EQ(hisispi_run(6, argv_el3_out), 1);
+
+    /* 2) Reject --backup combined with --verify -> exit 2 */
+    char *argv_v_bak[] = {
+        "hisispi.efi", "patch-ncl", "--verify", "--backup", "/tmp/x.bin", "-q"
+    };
+    ASSERT_EQ(hisispi_run(6, argv_v_bak), 2);
+
+    /* 3) CLI parse errors with --verify anywhere in argv -> exit 2 */
+    char *argv_v_unk[] = { "hisispi.efi", "patch-ncl", "--bogus-flag", "--verify", "-q" };
+    ASSERT_EQ(hisispi_run(5, argv_v_unk), 2);
+    char *argv_v_badoff[] = { "hisispi.efi", "patch-ncl", "--offset", "notanumber", "--verify", "-q" };
+    ASSERT_EQ(hisispi_run(6, argv_v_badoff), 2);
+    char *argv_v_arg[] = { "hisispi.efi", "patch-ncl", "--verify=1", "-q" };
+    ASSERT_EQ(hisispi_run(4, argv_v_arg), 2);
+    char *argv_v_nosub[] = { "hisispi.efi", "--verify", "-q" };
+    ASSERT_EQ(hisispi_run(3, argv_v_nosub), 2);
+    char *argv_v_read[] = { "hisispi.efi", "read", "--verify", "-q" };
+    ASSERT_EQ(hisispi_run(4, argv_v_read), 2);
+
+    /* 4) Non-Hi1620 MIDR with --verify -> exit 2 */
+    mock_set_midr_el1(0x410fd083ULL);
+    char *argv_v_midr[] = { "hisispi.efi", "patch-ncl", "--verify", "-q" };
+    ASSERT_EQ(hisispi_run(4, argv_v_midr), 2);
+    mock_set_midr_el1(HI1620_MIDR_VALUE);
+
+    /* 5) patch-ncl --nic-pll1-2g --offset 0 without --length scans full [0, 16M) incl. dual FV */
+    size_t flash_sz = 0;
+    uint8_t *flash = mock_spi_buf(&flash_sz);
+    ASSERT_NOT_NULL(flash);
+    uint8_t *s0 = flash + PATCH_NCL_REGION_OFFSET;
+    build_synthetic_ncl_slot(s0);
+    s0[PATCH_NCL_PORT0_PHY_ADDR_OFF] = 0x01u;
+    s0[PATCH_NCL_PORT0_MEDIA_TYPE_OFF] = PATCH_NCL_MEDIA_COPPER;
+    s0[PATCH_NCL_PORT0_DEF_SPEED_OFF] = PATCH_NCL_SPEED_DEFAULT_1G;
+    write_le16(s0 + PATCH_NCL_PORT0_SPEED_ABIL_OFF, 0x00C1u);
+
+    emit_fv00_pll1_fixture(flash, 0x800000u, 0xA0000u);
+    emit_fv00_pll1_fixture(flash, 0xC00000u, 0xA0000u);
+
+    char *argv_v_off0[] = {
+        "hisispi.efi", "patch-ncl", "--verify", "--nic-pll1-2g", "--offset", "0", "-q"
+    };
+    ASSERT_EQ(hisispi_run(7, argv_v_off0), 1);
+
+    mock_conin_push_string("YES\rFLASH\r");
+    char *argv_apply_off0[] = {
+        "hisispi.efi", "patch-ncl", "--nic-pll1-2g", "--offset", "0", TEST_SAFETY_FLAG, "-q"
+    };
+    ASSERT_EQ(hisispi_run(7, argv_apply_off0), 0);
+    /* Both 0x800000 and 0xC00000 FV00 blocks must be patched! */
+    ASSERT_UINT_EQ(mock_spi_write_count(), 2u);
+    ASSERT_EQ(hisispi_run(7, argv_v_off0), 0);
+
+    ASSERT_UINT_EQ(mock_uefi_live_pool_allocs(), 0u);
+}
+
+static void test_hisispi_combined_patch_el3_and_patch_ncl_16m(void) {
+    const size_t full_flash_sz = 16u * 1024u * 1024u;
+    mock_uefi_reset();
+    mock_set_midr_el1(HI1620_MIDR_VALUE);
+    mock_spi_init(full_flash_sz, 0xFFu);
+
+    size_t flash_sz = 0;
+    uint8_t *flash = mock_spi_buf(&flash_sz);
+    ASSERT_NOT_NULL(flash);
+    ASSERT_UINT_EQ(flash_sz, full_flash_sz);
+
+    /* Populate FIP/BL31 at 0x100000, 4 L11 NCL slots at 0x480000, dual FV00 at 0x800000 & 0xC00000 */
+    build_synthetic_fip(flash, flash_sz, 0x100000u);
+    for (size_t i = 0; i < PATCH_NCL_SLOT_COUNT; i++) {
+        build_synthetic_ncl_slot(flash + PATCH_NCL_REGION_OFFSET + i * PATCH_NCL_SLOT_SIZE);
+    }
+    emit_fv00_pll1_fixture(flash, 0x800000u, 0xA0000u);
+    emit_fv00_pll1_fixture(flash, 0xC00000u, 0xA0000u);
+
+    /* 1) Apply patch-el3 over full 16 MiB flash -> 1 block written */
+    mock_conin_push_string("YES\rFLASH\r");
+    char *argv_el3[] = { "hisispi.efi", "patch-el3", TEST_SAFETY_FLAG, "-q" };
+    ASSERT_EQ(hisispi_run(4, argv_el3), 0);
+    ASSERT_UINT_EQ(mock_spi_write_count(), 1u);
+
+    /* 2) Apply patch-ncl --nic-pll1-2g -> 4 NCL + 2 FV00 = 6 blocks written (total 7) */
+    mock_conin_push_string("YES\rFLASH\r");
+    char *argv_ncl[] = {
+        "hisispi.efi", "patch-ncl", "--nic-pll1-2g", TEST_SAFETY_FLAG, "-q"
+    };
+    ASSERT_EQ(hisispi_run(5, argv_ncl), 0);
+    ASSERT_UINT_EQ(mock_spi_write_count(), 7u);
+
+    /* 3) Verify BOTH EL3 and NCL+PLL1 independently pass */
+    patch_bl_report_t bl_rep;
+    memset(&bl_rep, 0, sizeof(bl_rep));
+    ASSERT_EQ(patch_bl_verify_image(flash, flash_sz, &bl_rep), 0);
+    ASSERT_UINT_EQ(bl_rep.fips_found, 1u);
+    ASSERT_UINT_EQ(bl_rep.fips_already_patched, 1u);
+
+    char *argv_v[] = { "hisispi.efi", "patch-ncl", "--verify", "--nic-pll1-2g", "-q" };
+    ASSERT_EQ(hisispi_run(5, argv_v), 0);
+
+    ASSERT_UINT_EQ(mock_uefi_live_pool_allocs(), 0u);
+}
+
 int main(int argc, char **argv) {
     static const test_case_t cases[] = {
         TEST_CASE(test_hisispi_no_args_and_help),
@@ -391,6 +956,12 @@ int main(int argc, char **argv) {
         TEST_CASE(test_hisispi_write_safety_guardrails),
         TEST_CASE(test_hisispi_write_success_backup_and_verify_fail),
         TEST_CASE(test_hisispi_patch_el3_dry_run_and_apply),
+        TEST_CASE(test_hisispi_patch_ncl_dry_run_and_apply),
+        TEST_CASE(test_hisispi_patch_ncl_pll1_only_and_verify),
+        TEST_CASE(test_hisispi_patch_ncl_nic_pll1_2g_and_dual_fv),
+        TEST_CASE(test_hisispi_backup_protections_and_failures),
+        TEST_CASE(test_hisispi_cli_validation_verify_codes_and_offset0),
+        TEST_CASE(test_hisispi_combined_patch_el3_and_patch_ncl_16m),
     };
     return test_run_suite("test_hisispi", cases, sizeof(cases) / sizeof(cases[0]), argc, argv);
 }

@@ -3,6 +3,7 @@ build/
 *.efi
 *.pdb
 patch_bl
+patch_ncl
 licenses.c
 
 *.aml
