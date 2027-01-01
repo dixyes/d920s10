@@ -13,6 +13,7 @@
 
 /* Common ACPI table signatures (little-endian) */
 #define EFI_ACPI_SIG_XSDT 0x54445358U /* "XSDT" */
+#define EFI_ACPI_SIG_APIC 0x43495041U /* "APIC" (MADT) */
 #define EFI_ACPI_SIG_PCCT 0x54434350U /* "PCCT" */
 #define EFI_ACPI_SIG_DBG2 0x32474244U /* "DBG2" */
 #define EFI_ACPI_SIG_SPCR 0x52435053U /* "SPCR" */

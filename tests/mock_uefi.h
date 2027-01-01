@@ -32,7 +32,10 @@ void mock_gcd_clear(void);
 void mock_gcd_add(uint64_t base, uint64_t len, EFI_GCD_MEMORY_TYPE type,
                   uint64_t cap, uint64_t attr, efi_handle_t img);
 void mock_gcd_set_fail_add(bool fail);
+void mock_gcd_set_fail_set_attr(bool fail);
+void mock_gcd_set_fail_set_caps(bool fail);
 void mock_memmap_set_fail_alloc(bool fail);
+void mock_memmap_set_fail_free(bool fail);
 
 /* ACPI Table & SDT protocol helpers. */
 void mock_acpi_install_existing(const void *table, size_t len);

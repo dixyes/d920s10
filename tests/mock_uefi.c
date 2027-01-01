@@ -73,11 +73,14 @@ static efi_memory_descriptor_t g_memmap[MOCK_MAX_MEMMAP];
 static size_t                  g_memmap_count = 0;
 static uintn_t                 g_memmap_key   = 1;
 static bool                    g_memmap_fail_alloc = false;
+static bool                    g_memmap_fail_free = false;
 
 /* GCD */
 static EFI_GCD_MEMORY_SPACE_DESCRIPTOR g_gcd[MOCK_MAX_GCD];
 static size_t                          g_gcd_count = 0;
 static bool                            g_gcd_fail_add = false;
+static bool                            g_gcd_fail_set_attr = false;
+static bool                            g_gcd_fail_set_caps = false;
 
 /* ACPI */
 static mock_acpi_entry_t g_acpi_tables[MOCK_MAX_ACPI_TABLES];
@@ -391,11 +394,7 @@ static efi_status_t EFIAPI mock_allocate_pages(
         return EFI_INVALID_PARAMETER;
     }
 
-    if (!memmap_split_at(req_start) || !memmap_split_at(req_end)) {
-        return EFI_OUT_OF_RESOURCES;
-    }
-
-    /* Verify entire [req_start, req_end) is covered by EfiConventionalMemory. */
+    /* Verify entire [req_start, req_end) is covered by EfiConventionalMemory BEFORE splitting. */
     uint64_t cur = req_start;
     uint64_t saved_attr = EFI_MEMORY_WB;
     while (cur < req_end) {
@@ -416,6 +415,10 @@ static efi_status_t EFIAPI mock_allocate_pages(
         }
     }
 
+    if (!memmap_split_at(req_start) || !memmap_split_at(req_end)) {
+        return EFI_OUT_OF_RESOURCES;
+    }
+
     /* Remove covered conventional descriptors and insert the allocated range. */
     size_t dst = 0;
     for (size_t i = 0; i < g_memmap_count; i++) {
@@ -432,14 +435,88 @@ static efi_status_t EFIAPI mock_allocate_pages(
     return EFI_SUCCESS;
 }
 
+static bool mock_mem_type_freeable(uint32_t mem_type) {
+    return mem_type != (uint32_t)EfiConventionalMemory &&
+           mem_type != (uint32_t)EfiReservedMemoryType &&
+           mem_type != (uint32_t)EfiMemoryMappedIO &&
+           mem_type != (uint32_t)EfiMemoryMappedIOPortSpace;
+}
+
 static efi_status_t EFIAPI mock_free_pages(efi_physical_address_t memory, uintn_t no_pages) {
-    (void)memory;
-    (void)no_pages;
+    if (g_memmap_fail_free) {
+        return EFI_NOT_FOUND;
+    }
+    if (no_pages == 0) {
+        return EFI_INVALID_PARAMETER;
+    }
+
+    /* Check if this pointer came from AllocateAnyPages/AllocateMaxAddress pool fallback. */
+    for (size_t i = 0; i < g_pool_count; i++) {
+        if ((efi_physical_address_t)(uintptr_t)g_pool_ptrs[i] == memory) {
+            return mock_free_pool(g_pool_ptrs[i]);
+        }
+    }
+
+    uint64_t req_start = memory;
+    if ((req_start & EFI_PAGE_MASK) != 0) {
+        return EFI_INVALID_PARAMETER;
+    }
+    if (no_pages > (UINT64_MAX >> EFI_PAGE_SHIFT)) {
+        return EFI_INVALID_PARAMETER;
+    }
+    uint64_t req_len = no_pages << EFI_PAGE_SHIFT;
+    uint64_t req_end = req_start + req_len;
+    if (req_end <= req_start) {
+        return EFI_INVALID_PARAMETER;
+    }
+
+    /* Verify entire [req_start, req_end) is covered by freeable memory BEFORE splitting. */
+    uint64_t cur = req_start;
+    uint64_t saved_attr = EFI_MEMORY_WB;
+    while (cur < req_end) {
+        bool found = false;
+        for (size_t i = 0; i < g_memmap_count; i++) {
+            uint64_t start = g_memmap[i].PhysicalStart;
+            uint64_t end = start + (g_memmap[i].NumberOfPages << EFI_PAGE_SHIFT);
+            if (mock_mem_type_freeable(g_memmap[i].Type) &&
+                cur >= start && cur < end) {
+                saved_attr = g_memmap[i].Attribute;
+                cur = (end < req_end) ? end : req_end;
+                found = true;
+                break;
+            }
+        }
+        if (!found) {
+            return EFI_NOT_FOUND;
+        }
+    }
+
+    if (!memmap_split_at(req_start) || !memmap_split_at(req_end)) {
+        return EFI_OUT_OF_RESOURCES;
+    }
+
+    /* Remove covered allocated descriptors and insert EfiConventionalMemory. */
+    size_t dst = 0;
+    for (size_t i = 0; i < g_memmap_count; i++) {
+        uint64_t start = g_memmap[i].PhysicalStart;
+        uint64_t end = start + (g_memmap[i].NumberOfPages << EFI_PAGE_SHIFT);
+        if (start >= req_start && end <= req_end) {
+            continue;
+        }
+        g_memmap[dst++] = g_memmap[i];
+    }
+    g_memmap_count = dst;
+
+    mock_memmap_add((uint32_t)EfiConventionalMemory, req_start, no_pages, saved_attr);
     return EFI_SUCCESS;
 }
 
 void mock_memmap_set_fail_alloc(bool fail) {
     g_memmap_fail_alloc = fail;
+}
+
+void mock_memmap_set_fail_free(bool fail) {
+    g_memmap_fail_free = fail;
 }
 
 void mock_gcd_clear(void) {
@@ -464,6 +541,14 @@ void mock_gcd_add(uint64_t base, uint64_t len, EFI_GCD_MEMORY_TYPE type,
 
 void mock_gcd_set_fail_add(bool fail) {
     g_gcd_fail_add = fail;
+}
+
+void mock_gcd_set_fail_set_attr(bool fail) {
+    g_gcd_fail_set_attr = fail;
+}
+
+void mock_gcd_set_fail_set_caps(bool fail) {
+    g_gcd_fail_set_caps = fail;
 }
 
 static bool gcd_split_at(uint64_t addr) {
@@ -538,11 +623,8 @@ static efi_status_t EFIAPI mock_gcd_add_memory_space(
         return EFI_INVALID_PARAMETER;
     }
     uint64_t end_addr = base_address + length;
-    if (!gcd_split_at(base_address) || !gcd_split_at(end_addr)) {
-        return EFI_OUT_OF_RESOURCES;
-    }
 
-    /* Verify covered range is NonExistent. */
+    /* Verify covered range is NonExistent BEFORE splitting. */
     uint64_t cur = base_address;
     while (cur < end_addr) {
         bool found = false;
@@ -563,6 +645,10 @@ static efi_status_t EFIAPI mock_gcd_add_memory_space(
         }
     }
 
+    if (!gcd_split_at(base_address) || !gcd_split_at(end_addr)) {
+        return EFI_OUT_OF_RESOURCES;
+    }
+
     /* Replace covered GCD entries with the new descriptor. */
     size_t dst = 0;
     for (size_t i = 0; i < g_gcd_count; i++) {
@@ -579,6 +665,126 @@ static efi_status_t EFIAPI mock_gcd_add_memory_space(
 
     if (gcd_memory_type == EfiGcdMemoryTypeSystemMemory && (length >> EFI_PAGE_SHIFT) > 0) {
         mock_memmap_add(EfiConventionalMemory, base_address, length >> EFI_PAGE_SHIFT, capabilities);
+    }
+
+    return EFI_SUCCESS;
+}
+
+static efi_status_t EFIAPI mock_gcd_set_memory_space_capabilities(
+    efi_physical_address_t base_address,
+    uint64_t length,
+    uint64_t capabilities
+) {
+    if (g_gcd_fail_set_caps) {
+        return EFI_UNSUPPORTED;
+    }
+    if (length == 0 || base_address + length <= base_address) {
+        return EFI_INVALID_PARAMETER;
+    }
+    uint64_t end_addr = base_address + length;
+
+    /*
+     * Match real EDK2 DxeCore CoreConvertSpaceFields:
+     *   - covered range must exist in GCD (not NonExistent)
+     *   - new Capabilities must remain a superset of current Attributes
+     */
+    uint64_t cur = base_address;
+    while (cur < end_addr) {
+        bool found = false;
+        for (size_t i = 0; i < g_gcd_count; i++) {
+            uint64_t start = g_gcd[i].BaseAddress;
+            uint64_t end = start + g_gcd[i].Length;
+            if (cur >= start && cur < end) {
+                if (g_gcd[i].GcdMemoryType == EfiGcdMemoryTypeNonExistent) {
+                    return EFI_NOT_FOUND;
+                }
+                if ((capabilities & g_gcd[i].Attributes) != g_gcd[i].Attributes) {
+                    return EFI_UNSUPPORTED;
+                }
+                cur = (end < end_addr) ? end : end_addr;
+                found = true;
+                break;
+            }
+        }
+        if (!found) {
+            return EFI_NOT_FOUND;
+        }
+    }
+
+    if (!gcd_split_at(base_address) || !gcd_split_at(end_addr)) {
+        return EFI_OUT_OF_RESOURCES;
+    }
+
+    for (size_t i = 0; i < g_gcd_count; i++) {
+        uint64_t start = g_gcd[i].BaseAddress;
+        uint64_t end = start + g_gcd[i].Length;
+        if (start >= base_address && end <= end_addr) {
+            g_gcd[i].Capabilities = capabilities;
+        }
+    }
+
+    return EFI_SUCCESS;
+}
+
+static efi_status_t EFIAPI mock_gcd_set_memory_space_attributes(
+    efi_physical_address_t base_address,
+    uint64_t length,
+    uint64_t attributes
+) {
+    if (g_gcd_fail_set_attr) {
+        return EFI_UNSUPPORTED;
+    }
+    if (length == 0 || base_address + length <= base_address) {
+        return EFI_INVALID_PARAMETER;
+    }
+    uint64_t end_addr = base_address + length;
+
+    /* Verify covered range exists in GCD and supports requested capabilities. */
+    uint64_t cur = base_address;
+    while (cur < end_addr) {
+        bool found = false;
+        for (size_t i = 0; i < g_gcd_count; i++) {
+            uint64_t start = g_gcd[i].BaseAddress;
+            uint64_t end = start + g_gcd[i].Length;
+            if (cur >= start && cur < end) {
+                if (g_gcd[i].GcdMemoryType == EfiGcdMemoryTypeNonExistent) {
+                    return EFI_NOT_FOUND;
+                }
+                if ((g_gcd[i].Capabilities & attributes) != attributes) {
+                    return EFI_UNSUPPORTED;
+                }
+                cur = (end < end_addr) ? end : end_addr;
+                found = true;
+                break;
+            }
+        }
+        if (!found) {
+            return EFI_NOT_FOUND;
+        }
+    }
+
+    if (!gcd_split_at(base_address) || !gcd_split_at(end_addr)) {
+        return EFI_OUT_OF_RESOURCES;
+    }
+
+    for (size_t i = 0; i < g_gcd_count; i++) {
+        uint64_t start = g_gcd[i].BaseAddress;
+        uint64_t end = start + g_gcd[i].Length;
+        if (start >= base_address && end <= end_addr) {
+            g_gcd[i].Attributes = attributes;
+        }
+    }
+
+    /* Reflect updated attributes into GetMemoryMap descriptors covering [base_address, end_addr). */
+    if (memmap_split_at(base_address) && memmap_split_at(end_addr)) {
+        for (size_t i = 0; i < g_memmap_count; i++) {
+            uint64_t start = g_memmap[i].PhysicalStart;
+            uint64_t end = start + (g_memmap[i].NumberOfPages << EFI_PAGE_SHIFT);
+            if (start >= base_address && end <= end_addr) {
+                g_memmap[i].Attribute = attributes;
+            }
+        }
+        g_memmap_key++;
     }
 
     return EFI_SUCCESS;
@@ -1539,8 +1745,11 @@ void mock_uefi_reset(void) {
     g_memmap_count = 0;
     g_memmap_key = 1;
     g_memmap_fail_alloc = false;
+    g_memmap_fail_free = false;
     g_gcd_count = 0;
     g_gcd_fail_add = false;
+    g_gcd_fail_set_attr = false;
+    g_gcd_fail_set_caps = false;
 
     /* Reset GOP */
     mock_gop_clear();
@@ -1606,9 +1815,12 @@ void mock_uefi_reset(void) {
     /* Reset DXE Services */
     memset(&g_dxe_services, 0, sizeof(g_dxe_services));
     g_dxe_services.Hdr.Signature = EFI_DXE_SERVICES_SIGNATURE;
+    g_dxe_services.Hdr.HeaderSize = (uint32_t)sizeof(EFI_DXE_SERVICES);
     g_dxe_services.AddMemorySpace = mock_gcd_add_memory_space;
     g_dxe_services.FreeMemorySpace = mock_gcd_free_memory_space;
     g_dxe_services.GetMemorySpaceDescriptor = mock_gcd_get_descriptor;
+    g_dxe_services.SetMemorySpaceAttributes = mock_gcd_set_memory_space_attributes;
+    g_dxe_services.SetMemorySpaceCapabilities = mock_gcd_set_memory_space_capabilities;
 
     /* Reset ACPI protocols */
     memset(&g_acpi_table_proto, 0, sizeof(g_acpi_table_proto));
