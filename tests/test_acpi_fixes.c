@@ -5,7 +5,9 @@
 #include "core/fix.h"
 #include "common/log.h"
 #include "hi1620/hob_ddrc.h"
+#include "hi1620/pcct_fix.h"
 #include "uefi/uefi_acpi.h"
+#include "uefi/uefi_helpers.h"
 
 #include <stdint.h>
 #include <string.h>
@@ -156,7 +158,19 @@ static void test_gop_off_and_unavailable_skip(void) {
 
 /* --- PCCT tests --- */
 
-static void test_pcct_hi1620_uninstalls_all_pcct(void) {
+static const uint8_t k_test_hi1620_s10_pcct[138] = {
+    0x50, 0x43, 0x43, 0x54, 0x8A, 0x00, 0x00, 0x00, 0x01, 0xA6, 0x48, 0x49, 0x53, 0x49, 0x20, 0x20,
+    0x48, 0x49, 0x50, 0x30, 0x38, 0x20, 0x20, 0x20, 0x00, 0x00, 0x00, 0x00, 0x48, 0x49, 0x53, 0x49,
+    0x24, 0x11, 0x15, 0x20, 0x00, 0x00, 0x00, 0x00, 0xCB, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x02, 0x5A, 0xFF, 0xFF, 0xFF, 0xFF, 0x00, 0x00, 0x00, 0x00, 0x00, 0x44, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x20, 0x00, 0x01, 0x08, 0x00, 0x01, 0x02,
+    0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x28, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x0A, 0x00, 0x00, 0x20,
+    0x00, 0x01, 0x08, 0x00, 0x01, 0x02, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+};
+
+static void test_pcct_hi1620_repairs_pcct_and_reserves_memory(void) {
     mock_uefi_reset();
     log_set_level(LOG_LEVEL_QUIET);
 
@@ -164,6 +178,94 @@ static void test_pcct_hi1620_uninstalls_all_pcct(void) {
     ASSERT_EQ(g_fix_hi1620_pcct.phase, PHASE_ACPI_TABLES);
     ASSERT_EQ(g_fix_hi1620_pcct.priority, 10);
     ASSERT_TRUE(g_fix_hi1620_pcct.default_enabled);
+
+    EFI_ACPI_SDT_HEADER facp = make_dummy_table(EFI_SIGNATURE_32('F', 'A', 'C', 'P'));
+    EFI_ACPI_SDT_HEADER madt = make_dummy_table(EFI_SIGNATURE_32('A', 'P', 'I', 'C'));
+    mock_acpi_install_existing(&facp, sizeof(facp));
+    mock_acpi_install_existing(k_test_hi1620_s10_pcct, sizeof(k_test_hi1620_s10_pcct));
+    mock_acpi_install_existing(&madt, sizeof(madt));
+
+    mock_memmap_clear();
+    mock_memmap_add(EfiLoaderData, 0x44000000ULL, 16ULL, EFI_MEMORY_UC | EFI_MEMORY_RUNTIME);
+    mock_gcd_clear();
+    mock_gcd_add(0x44000000ULL, 0x10000ULL, EfiGcdMemoryTypeSystemMemory,
+                 EFI_MEMORY_UC | EFI_MEMORY_RUNTIME, 0ULL, NULL);
+
+    /* Opaque payload (LE32 "PCC\0" = 0x00434350 != ACPI 0x50434300) must be preserved byte-for-byte. */
+    uint8_t *pcc_mem = (uint8_t *)malloc(0x10000U);
+    ASSERT_NOT_NULL(pcc_mem);
+    for (size_t i = 0; i < 0x10000U; i++) {
+        pcc_mem[i] = (uint8_t)((i * 37U + 11U) & 0xFFU);
+    }
+    memcpy(pcc_mem, "PCC\0", 4U);
+    uint8_t *expected_pcc = (uint8_t *)malloc(0x10000U);
+    ASSERT_NOT_NULL(expected_pcc);
+    memcpy(expected_pcc, pcc_mem, 0x10000U);
+
+    fix_hi1620_pcct_set_test_phys_mem(0x44000000ULL, pcc_mem, 0x10000U);
+
+    boot_context_t ctx;
+    memset(&ctx, 0, sizeof(ctx));
+    ctx.midr_el1 = HI1620_MIDR_VALUE;
+    ctx.has_pcct = true;
+    ctx.dxe_services = mock_get_dxe_services();
+    init_protocols(&ctx);
+
+    const char *reason = NULL;
+    ASSERT_EQ(g_fix_hi1620_pcct.probe(&ctx, &reason), FIX_PROBE_APPLY);
+    ASSERT_EQ(g_fix_hi1620_pcct.apply(&ctx), FIX_STATUS_OK);
+
+    /* PCCT remains installed and patched, and memory is now EfiRuntimeServicesData (WC|RUNTIME). */
+    ASSERT_TRUE(ctx.has_pcct);
+    ASSERT_TRUE(mock_acpi_has_signature(EFI_ACPI_SIG_PCCT));
+    ASSERT_UINT_EQ(mock_acpi_table_count(), 3U);
+
+    bool checked_pcct = false;
+    for (size_t i = 0; i < mock_acpi_table_count(); i++) {
+        size_t len = 0;
+        const uint8_t *tbl = (const uint8_t *)mock_acpi_get_table(i, &len);
+        ASSERT_NOT_NULL(tbl);
+        uint32_t sig = 0;
+        memcpy(&sig, tbl, sizeof(sig));
+        if (sig == EFI_ACPI_SIG_PCCT) {
+            ASSERT_UINT_EQ(len, sizeof(k_test_hi1620_s10_pcct));
+            ASSERT_UINT_EQ(acpi_sum_bytes(tbl, len), 0U);
+            uint64_t reserved = 1ULL;
+            memcpy(&reserved, tbl + 0x28U, sizeof(reserved));
+            ASSERT_UINT_EQ(reserved, 0ULL);
+            ASSERT_UINT_EQ(tbl[0x4BU], EFI_ACPI_GAS_ACCESS_DWORD);
+            ASSERT_UINT_EQ(tbl[0x71U], EFI_ACPI_GAS_ACCESS_DWORD);
+            uint32_t latency = 0;
+            memcpy(&latency, tbl + 0x64U, sizeof(latency));
+            ASSERT_UINT_EQ(latency, HI1620_PCCT_MIN_CMD_LATENCY_US);
+            checked_pcct = true;
+        }
+    }
+    ASSERT_TRUE(checked_pcct);
+
+    efi_memory_descriptor_t *map = NULL;
+    uintn_t map_size = 0;
+    uintn_t desc_size = 0;
+    ASSERT_EQ(uefi_memmap_fetch(&map, &map_size, &desc_size), 0);
+    efi_memory_descriptor_t desc;
+    memset(&desc, 0, sizeof(desc));
+    ASSERT_TRUE(uefi_memmap_find_addr(map, map_size, desc_size, 0x44000000ULL, &desc));
+    ASSERT_UINT_EQ(desc.Type, (uint32_t)EfiRuntimeServicesData);
+    ASSERT_UINT_EQ(desc.NumberOfPages, 16ULL);
+    ASSERT_UINT_EQ(desc.Attribute, HI1620_PCCT_RT_WC_ATTRS);
+    BS->FreePool(map);
+
+    ASSERT_MEM_EQ(pcc_mem, expected_pcc, 0x10000U);
+
+    fix_hi1620_pcct_set_test_phys_mem(0ULL, NULL, 0U);
+    free(expected_pcc);
+    free(pcc_mem);
+    ASSERT_UINT_EQ(mock_uefi_live_pool_allocs(), 0);
+}
+
+static void test_pcct_hi1620_fallback_uninstalls_malformed_or_duplicate_pcct(void) {
+    mock_uefi_reset();
+    log_set_level(LOG_LEVEL_QUIET);
 
     EFI_ACPI_SDT_HEADER facp = make_dummy_table(EFI_SIGNATURE_32('F', 'A', 'C', 'P'));
     EFI_ACPI_SDT_HEADER pcct1 = make_dummy_table(EFI_ACPI_SIG_PCCT);
@@ -184,6 +286,7 @@ static void test_pcct_hi1620_uninstalls_all_pcct(void) {
     memset(&ctx, 0, sizeof(ctx));
     ctx.midr_el1 = HI1620_MIDR_VALUE;
     ctx.has_pcct = true;
+    ctx.dxe_services = mock_get_dxe_services();
     init_protocols(&ctx);
 
     const char *reason = NULL;
@@ -382,7 +485,8 @@ int main(int argc, char **argv) {
         TEST_CASE(test_gop_auto_fallback_to_max_valid),
         TEST_CASE(test_gop_explicit_match_and_missing),
         TEST_CASE(test_gop_off_and_unavailable_skip),
-        TEST_CASE(test_pcct_hi1620_uninstalls_all_pcct),
+        TEST_CASE(test_pcct_hi1620_repairs_pcct_and_reserves_memory),
+        TEST_CASE(test_pcct_hi1620_fallback_uninstalls_malformed_or_duplicate_pcct),
         TEST_CASE(test_pcct_skip_conditions),
         TEST_CASE(test_serial_tables_hi1620_installs_dbg2_and_spcr),
         TEST_CASE(test_serial_tables_partial_install),
