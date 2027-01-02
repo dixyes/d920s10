@@ -80,14 +80,29 @@ static const uint8_t k_sfp_25g_unpatched[56] = {
 };
 
 /*
- * Entries [11..17] (25G SFP28) patched for D920L11 MAC 0:
- *   [11]    25GBASE-CR passive copper DAC: Clause 73 AN ON by default (f0=0x01),
- *           25G (0x05), RS-FEC default (0x01), speed_mask=0x000001FC
- *           (10G NO-FEC/BASER/AN + 25G NO-FEC/BASER/RS-FEC/AN).
+ * Entries [11..17] (25G SFP28) patched for D920L11 MAC 0 / D920S10 MAC 2:
+ *   [11]     25GBASE-CR passive copper DAC: AN OFF (f0=0x02), 25G (0x05), RS-FEC default (0x01),
+ *            speed_mask=0x000000EC (10G NO-FEC/BASER + 25G NO-FEC/BASER/RS-FEC — matching all
+ *            unwiped stock Huawei MAC SFP tables and verified live on D920S10 + Mellanox CX4-Lx
+ *            3m 25G passive DAC at 0 effective errors).
  *   [12..14] 25G optical/AOC (no CDR): AN OFF (0x02), speed_mask=0x000000E0.
  *   [15..17] 25G optical/AOC (with CDR): AN OFF (0x02), speed_mask=0x000000EC.
  */
 static const uint8_t k_sfp_25g_patched[56] = {
+    0x02u, 0x05u, 0x01u, 0x00u, 0xECu, 0x00u, 0x00u, 0x00u,
+    0x02u, 0x05u, 0x03u, 0x00u, 0xE0u, 0x00u, 0x00u, 0x00u,
+    0x02u, 0x05u, 0x01u, 0x00u, 0xE0u, 0x00u, 0x00u, 0x00u,
+    0x02u, 0x05u, 0x01u, 0x00u, 0xE0u, 0x00u, 0x00u, 0x00u,
+    0x02u, 0x05u, 0x03u, 0x00u, 0xECu, 0x00u, 0x00u, 0x00u,
+    0x02u, 0x05u, 0x01u, 0x00u, 0xECu, 0x00u, 0x00u, 0x00u,
+    0x02u, 0x05u, 0x01u, 0x00u, 0xECu, 0x00u, 0x00u, 0x00u,
+};
+
+/*
+ * Legacy patched entries [11..17] from earlier patch_ncl revisions where entry [11] enabled
+ * Clause 73 AN ON (f0=0x01, mask=0x000001FC). Recognized cleanly as upgradeable to AN OFF.
+ */
+static const uint8_t k_sfp_25g_patched_legacy_an[56] = {
     0x01u, 0x05u, 0x01u, 0x00u, 0xFCu, 0x01u, 0x00u, 0x00u,
     0x02u, 0x05u, 0x03u, 0x00u, 0xE0u, 0x00u, 0x00u, 0x00u,
     0x02u, 0x05u, 0x01u, 0x00u, 0xE0u, 0x00u, 0x00u, 0x00u,
@@ -95,6 +110,11 @@ static const uint8_t k_sfp_25g_patched[56] = {
     0x02u, 0x05u, 0x03u, 0x00u, 0xECu, 0x00u, 0x00u, 0x00u,
     0x02u, 0x05u, 0x01u, 0x00u, 0xECu, 0x00u, 0x00u, 0x00u,
     0x02u, 0x05u, 0x01u, 0x00u, 0xECu, 0x00u, 0x00u, 0x00u,
+};
+
+/* CGE stub bytes at IMP + 0x0d50c (flash 0x40d50c) in stock D920S10 IMP 10.01.10T13. */
+static const uint8_t k_imp_cge_stub_bytes[PATCH_NCL_IMP_CGE_STUB_SIZE] = {
+    0x00u, 0x20u, 0x70u, 0x47u, 0xFCu, 0xE7u, 0x00u, 0xBFu, 0x00u, 0x20u, 0x70u, 0x47u,
 };
 
 static const uint8_t k_sfp_entries_18_22[40] = {
@@ -105,9 +125,21 @@ static const uint8_t k_sfp_entries_18_22[40] = {
     0x02u, 0x03u, 0x03u, 0x00u, 0x03u, 0x00u, 0x00u, 0x00u,
 };
 
-/* Entry [23] (fallback/unknown SFP module): stock D920L11 MAC 0 vs 25G + Clause 73 AN capable. */
+/* Entry [23] (fallback/unknown SFP module): stock D920L11 MAC 0 vs D920S10 MAC 2 vs 25G + Clause 73 AN. */
 static const uint8_t k_sfp_fallback_unpatched[8] = {
     0x02u, 0x03u, 0x03u, 0x00u, 0x0Fu, 0x00u, 0x00u, 0x00u,
+};
+
+/* Entries [18..21] (10G SFP+, spd_def == 0x04) on stock D920S10 MAC 2: speed_mask == 0. */
+static const uint8_t k_sfp_s10_10g_unpatched[32] = {
+    0x02u, 0x04u, 0x03u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u,
+    0x02u, 0x04u, 0x03u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u,
+    0x02u, 0x04u, 0x03u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u,
+    0x02u, 0x04u, 0x03u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u,
+};
+
+static const uint8_t k_sfp_s10_fallback_unpatched[8] = {
+    0x02u, 0x03u, 0x03u, 0x00u, 0x03u, 0x00u, 0x00u, 0x00u,
 };
 
 static const uint8_t k_sfp_fallback_patched[8] = {
@@ -159,6 +191,17 @@ static const char *media_type_name(uint8_t media) {
         return "Copper";
     case PATCH_NCL_MEDIA_BACKPLANE:
         return "Backplane";
+    default:
+        return "Unknown";
+    }
+}
+
+static const char *profile_name(patch_ncl_profile_t profile) {
+    switch (profile) {
+    case PATCH_NCL_PROFILE_D920L11_PORT0_MAC0:
+        return "D920L11 (Port 0 / MAC 0)";
+    case PATCH_NCL_PROFILE_D920S10_PORT1_MAC2:
+        return "D920S10 (Port 1 / MAC 2)";
     default:
         return "Unknown";
     }
@@ -239,119 +282,342 @@ static void inspect_ncl_slot(
     info->default_speed = slot_buf[PATCH_NCL_PORT0_DEF_SPEED_OFF];
     info->speed_ability = read_le16(slot_buf + PATCH_NCL_PORT0_SPEED_ABIL_OFF);
 
-    /* D920L11 target check: Port 0 must be direct Fiber (media=0x01, phy=0xff). */
-    if (info->media_type != PATCH_NCL_MEDIA_FIBER || info->phy_addr != PATCH_NCL_PHY_NONE) {
+    /* Branch A: D920L11 / PT620 target (Port 0 direct Fiber, MAC 0). */
+    if (info->media_type == PATCH_NCL_MEDIA_FIBER && info->phy_addr == PATCH_NCL_PHY_NONE) {
+        if (info->tc_count == 0u || info->tc_count > 8u) {
+            info->state = PATCH_NCL_SLOT_INVALID;
+            if (verbose) {
+                yprintf("NCL slot #%llu at 0x%08llx: invalid Port 0 tc_count=0x%02x\n",
+                        (unsigned long long)(slot_index + 1u),
+                        (unsigned long long)slot_offset,
+                        (unsigned)info->tc_count);
+            }
+            return;
+        }
+
+        bool spd_unpatched = (info->speed_ability == PATCH_NCL_SPEED_ABIL_1G_10G);
+        bool spd_patched = (info->speed_ability == PATCH_NCL_SPEED_ABIL_1G_10G_25G);
+        uint32_t eq_mode0 = read_le32(slot_buf + PATCH_NCL_SERDES_EQ_MODE0_OFF);
+        uint32_t eq_grp4_w2 = read_le32(slot_buf + PATCH_NCL_SERDES_EQ_GRP4_25G_W2);
+        bool eq_unpatched = (eq_mode0 == PATCH_NCL_SERDES_EQ_MODE_CABLE) && (eq_grp4_w2 != 0u);
+        bool eq_patched = (eq_mode0 == PATCH_NCL_SERDES_EQ_MODE_PER_PORT) && (eq_grp4_w2 != 0u);
+        bool sfp_25g_unpatched = (memcmp(slot_buf + PATCH_NCL_SFP_MAC0_25G_OFF,
+                                         k_sfp_25g_unpatched, sizeof(k_sfp_25g_unpatched)) == 0);
+        bool sfp_25g_patched = (memcmp(slot_buf + PATCH_NCL_SFP_MAC0_25G_OFF,
+                                       k_sfp_25g_patched, sizeof(k_sfp_25g_patched)) == 0);
+        bool sfp_25g_legacy_an = (memcmp(slot_buf + PATCH_NCL_SFP_MAC0_25G_OFF,
+                                         k_sfp_25g_patched_legacy_an, sizeof(k_sfp_25g_patched_legacy_an)) == 0);
+        bool sfp_fb_unpatched = (memcmp(slot_buf + PATCH_NCL_SFP_MAC0_FALLBACK_OFF,
+                                        k_sfp_fallback_unpatched, sizeof(k_sfp_fallback_unpatched)) == 0);
+        bool sfp_fb_patched = (memcmp(slot_buf + PATCH_NCL_SFP_MAC0_FALLBACK_OFF,
+                                      k_sfp_fallback_patched, sizeof(k_sfp_fallback_patched)) == 0);
+
+        if (spd_unpatched && eq_unpatched && sfp_25g_unpatched && sfp_fb_unpatched &&
+            info->default_speed == PATCH_NCL_SPEED_DEFAULT_10G) {
+            info->profile = PATCH_NCL_PROFILE_D920L11_PORT0_MAC0;
+            info->target_port = 0u;
+            info->target_mac = 0u;
+            info->state = PATCH_NCL_SLOT_UNPATCHED;
+            info->already_patched = false;
+            return;
+        }
+
+        if (spd_patched && eq_patched && sfp_25g_legacy_an && sfp_fb_patched &&
+            (info->default_speed == PATCH_NCL_SPEED_DEFAULT_10G ||
+             info->default_speed == PATCH_NCL_SPEED_DEFAULT_25G)) {
+            info->profile = PATCH_NCL_PROFILE_D920L11_PORT0_MAC0;
+            info->target_port = 0u;
+            info->target_mac = 0u;
+            info->state = PATCH_NCL_SLOT_UNPATCHED;
+            info->already_patched = false;
+            info->legacy_dac_an_on = true;
+            return;
+        }
+
+        if (spd_patched && eq_patched && sfp_25g_patched && sfp_fb_patched &&
+            (info->default_speed == PATCH_NCL_SPEED_DEFAULT_10G ||
+             info->default_speed == PATCH_NCL_SPEED_DEFAULT_25G)) {
+            info->profile = PATCH_NCL_PROFILE_D920L11_PORT0_MAC0;
+            info->target_port = 0u;
+            info->target_mac = 0u;
+            info->state = PATCH_NCL_SLOT_PATCHED;
+            info->already_patched = true;
+            return;
+        }
+
+        /*
+         * Distinguish partial/corrupt D920L11 slots from genuinely different Fiber boards
+         * (e.g. native 25G/40G or 1G): any Fiber slot with D920L11 speed_ability (0x0003 or
+         * 0x0007) missing full valid invariants (e.g. corrupt default_speed or eq_grp4_w2==0),
+         * or partially matching D920L11 SFP signatures, is INVALID so default mode aborts
+         * instead of silently skipping a corrupted L11 NCL.
+         */
+        bool looks_partial_or_corrupt =
+            spd_unpatched ||
+            spd_patched ||
+            sfp_25g_legacy_an ||
+            (sfp_25g_unpatched != sfp_fb_unpatched) ||
+            (sfp_25g_patched != sfp_fb_patched) ||
+            (sfp_25g_unpatched && sfp_fb_unpatched) ||
+            (((info->speed_ability & PATCH_NCL_SPEED_ABIL_25G_BIT) == 0u) &&
+             (sfp_25g_patched || sfp_fb_patched));
+
+        if (looks_partial_or_corrupt) {
+            info->profile = PATCH_NCL_PROFILE_D920L11_PORT0_MAC0;
+            info->target_port = 0u;
+            info->target_mac = 0u;
+            info->state = PATCH_NCL_SLOT_INVALID;
+            if (verbose) {
+                yprintf("NCL slot #%llu at 0x%08llx: partially patched or inconsistent D920L11 state "
+                        "(speed_ability=0x%04x, default_speed=0x%02x, eq_mode0=0x%08x, eq_grp4_w2=0x%08x)\n",
+                        (unsigned long long)(slot_index + 1u),
+                        (unsigned long long)slot_offset,
+                        (unsigned)info->speed_ability,
+                        (unsigned)info->default_speed,
+                        eq_mode0,
+                        eq_grp4_w2);
+            }
+            return;
+        }
+
         info->state = PATCH_NCL_SLOT_UNSUPPORTED;
         if (verbose) {
-            yprintf("NCL slot #%llu at 0x%08llx: Port 0 is not D920L11 Fiber "
-                    "(media=0x%02x %s, phy=0x%02x, speed_ability=0x%04x)\n",
-                    (unsigned long long)(slot_index + 1u),
-                    (unsigned long long)slot_offset,
-                    (unsigned)info->media_type,
-                    media_type_name(info->media_type),
-                    (unsigned)info->phy_addr,
-                    (unsigned)info->speed_ability);
+            if ((info->speed_ability & PATCH_NCL_SPEED_ABIL_25G_BIT) != 0u) {
+                yprintf("NCL slot #%llu at 0x%08llx: Port 0 already advertises 25G with non-D920L11 layout "
+                        "(speed_ability=0x%04x, default_speed=0x%02x)\n",
+                        (unsigned long long)(slot_index + 1u),
+                        (unsigned long long)slot_offset,
+                        (unsigned)info->speed_ability,
+                        (unsigned)info->default_speed);
+            } else {
+                yprintf("NCL slot #%llu at 0x%08llx: unsupported Fiber Port 0 configuration "
+                        "(speed_ability=0x%04x, default_speed=0x%02x)\n",
+                        (unsigned long long)(slot_index + 1u),
+                        (unsigned long long)slot_offset,
+                        (unsigned)info->speed_ability,
+                        (unsigned)info->default_speed);
+            }
         }
         return;
     }
 
-    if (info->tc_count == 0u || info->tc_count > 8u) {
-        info->state = PATCH_NCL_SLOT_INVALID;
-        if (verbose) {
-            yprintf("NCL slot #%llu at 0x%08llx: invalid Port 0 tc_count=0x%02x\n",
-                    (unsigned long long)(slot_index + 1u),
-                    (unsigned long long)slot_offset,
-                    (unsigned)info->tc_count);
+    /* Branch B: D920S10 / TK630 / Hi1620s_PC target (Port 0 Copper, Port 1 direct Fiber on MAC 2). */
+    uint8_t p1_tc = slot_buf[PATCH_NCL_PORT1_TC_COUNT_OFF];
+    uint16_t p1_tqp = read_le16(slot_buf + PATCH_NCL_PORT1_TQP_DESC_OFF);
+    uint8_t p1_phy = slot_buf[PATCH_NCL_PORT1_PHY_ADDR_OFF];
+    uint8_t p1_media = slot_buf[PATCH_NCL_PORT1_MEDIA_TYPE_OFF];
+    uint16_t p1_rx = read_le16(slot_buf + PATCH_NCL_PORT1_RX_BUF_LEN_OFF);
+    uint8_t p1_def = slot_buf[PATCH_NCL_PORT1_DEF_SPEED_OFF];
+    uint16_t p1_spd = read_le16(slot_buf + PATCH_NCL_PORT1_SPEED_ABIL_OFF);
+
+    if (info->media_type == PATCH_NCL_MEDIA_COPPER &&
+        p1_media == PATCH_NCL_MEDIA_FIBER &&
+        p1_phy == PATCH_NCL_PHY_NONE) {
+        uint32_t mac2_hdr = read_le32(slot_buf + PATCH_NCL_SFP_MAC2_TABLE_OFF);
+        bool sfp_25g_patched = (memcmp(slot_buf + PATCH_NCL_SFP_MAC2_25G_OFF,
+                                       k_sfp_25g_patched, sizeof(k_sfp_25g_patched)) == 0);
+        bool sfp_25g_legacy_an = (memcmp(slot_buf + PATCH_NCL_SFP_MAC2_25G_OFF,
+                                         k_sfp_25g_patched_legacy_an, sizeof(k_sfp_25g_patched_legacy_an)) == 0);
+        bool sfp_fb_patched = (memcmp(slot_buf + PATCH_NCL_SFP_MAC2_FALLBACK_OFF,
+                                      k_sfp_fallback_patched, sizeof(k_sfp_fallback_patched)) == 0);
+
+        if (mac2_hdr == 0u && !sfp_25g_patched && !sfp_25g_legacy_an && !sfp_fb_patched) {
+            info->state = PATCH_NCL_SLOT_UNSUPPORTED;
+            if (verbose) {
+                yprintf("NCL slot #%llu at 0x%08llx: Port 1 is Fiber but MAC 2 SFP table is inactive (hdr=0)\n",
+                        (unsigned long long)(slot_index + 1u),
+                        (unsigned long long)slot_offset);
+            }
+            return;
         }
-        return;
-    }
 
-    bool spd_unpatched = (info->speed_ability == PATCH_NCL_SPEED_ABIL_1G_10G);
-    bool spd_patched = (info->speed_ability == PATCH_NCL_SPEED_ABIL_1G_10G_25G);
-    uint32_t eq_mode0 = read_le32(slot_buf + PATCH_NCL_SERDES_EQ_MODE0_OFF);
-    uint32_t eq_grp4_w2 = read_le32(slot_buf + PATCH_NCL_SERDES_EQ_GRP4_25G_W2);
-    bool eq_unpatched = (eq_mode0 == PATCH_NCL_SERDES_EQ_MODE_CABLE) && (eq_grp4_w2 != 0u);
-    bool eq_patched = (eq_mode0 == PATCH_NCL_SERDES_EQ_MODE_PER_PORT) && (eq_grp4_w2 != 0u);
-    bool sfp_25g_unpatched = (memcmp(slot_buf + PATCH_NCL_SFP_MAC0_25G_OFF,
-                                     k_sfp_25g_unpatched, sizeof(k_sfp_25g_unpatched)) == 0);
-    bool sfp_25g_patched = (memcmp(slot_buf + PATCH_NCL_SFP_MAC0_25G_OFF,
-                                   k_sfp_25g_patched, sizeof(k_sfp_25g_patched)) == 0);
-    bool sfp_fb_unpatched = (memcmp(slot_buf + PATCH_NCL_SFP_MAC0_FALLBACK_OFF,
-                                    k_sfp_fallback_unpatched, sizeof(k_sfp_fallback_unpatched)) == 0);
-    bool sfp_fb_patched = (memcmp(slot_buf + PATCH_NCL_SFP_MAC0_FALLBACK_OFF,
-                                  k_sfp_fallback_patched, sizeof(k_sfp_fallback_patched)) == 0);
-
-    if (spd_unpatched && eq_unpatched && sfp_25g_unpatched && sfp_fb_unpatched &&
-        info->default_speed == PATCH_NCL_SPEED_DEFAULT_10G) {
-        info->state = PATCH_NCL_SLOT_UNPATCHED;
-        info->already_patched = false;
-        return;
-    }
-
-    if (spd_patched && eq_patched && sfp_25g_patched && sfp_fb_patched &&
-        (info->default_speed == PATCH_NCL_SPEED_DEFAULT_10G ||
-         info->default_speed == PATCH_NCL_SPEED_DEFAULT_25G)) {
-        info->state = PATCH_NCL_SLOT_PATCHED;
-        info->already_patched = true;
-        return;
-    }
-
-    /*
-     * Distinguish partial/corrupt D920L11 slots from genuinely different Fiber boards
-     * (e.g. native 25G/40G or 1G): any Fiber slot with D920L11 speed_ability (0x0003 or
-     * 0x0007) missing full valid invariants (e.g. corrupt default_speed or eq_grp4_w2==0),
-     * or partially matching D920L11 SFP signatures, is INVALID so --nic-pll1-2g aborts
-     * instead of silently skipping a corrupted L11 NCL.
-     */
-    bool looks_partial_or_corrupt =
-        spd_unpatched ||
-        spd_patched ||
-        (sfp_25g_unpatched != sfp_fb_unpatched) ||
-        (sfp_25g_patched != sfp_fb_patched) ||
-        (sfp_25g_unpatched && sfp_fb_unpatched) ||
-        (((info->speed_ability & PATCH_NCL_SPEED_ABIL_25G_BIT) == 0u) &&
-         (sfp_25g_patched || sfp_fb_patched));
-
-    if (looks_partial_or_corrupt) {
-        info->state = PATCH_NCL_SLOT_INVALID;
-        if (verbose) {
-            yprintf("NCL slot #%llu at 0x%08llx: partially patched or inconsistent D920L11 state "
-                    "(speed_ability=0x%04x, default_speed=0x%02x, eq_mode0=0x%08x, eq_grp4_w2=0x%08x)\n",
-                    (unsigned long long)(slot_index + 1u),
-                    (unsigned long long)slot_offset,
-                    (unsigned)info->speed_ability,
-                    (unsigned)info->default_speed,
-                    eq_mode0,
-                    eq_grp4_w2);
+        if (mac2_hdr != PATCH_NCL_SFP_HDR_ACTIVE) {
+            info->state = PATCH_NCL_SLOT_INVALID;
+            if (verbose) {
+                yprintf("NCL slot #%llu at 0x%08llx: unexpected MAC 2 SFP header 0x%08x (expected 0x%08x)\n",
+                        (unsigned long long)(slot_index + 1u),
+                        (unsigned long long)slot_offset,
+                        mac2_hdr,
+                        PATCH_NCL_SFP_HDR_ACTIVE);
+            }
+            return;
         }
-        return;
-    }
 
-    if ((info->speed_ability & PATCH_NCL_SPEED_ABIL_25G_BIT) != 0u) {
+        if (p1_tqp != PATCH_NCL_TQP_DESC_EXPECTED || p1_rx != PATCH_NCL_RX_BUF_LEN_EXPECTED) {
+            info->state = PATCH_NCL_SLOT_INVALID;
+            if (verbose) {
+                yprintf("NCL slot #%llu at 0x%08llx: unexpected Port 1 layout (tqp_desc=0x%04x, rx_buf_len=0x%04x)\n",
+                        (unsigned long long)(slot_index + 1u),
+                        (unsigned long long)slot_offset,
+                        (unsigned)p1_tqp,
+                        (unsigned)p1_rx);
+            }
+            return;
+        }
+
+        if (p1_tc == 0u || p1_tc > 8u) {
+            info->state = PATCH_NCL_SLOT_INVALID;
+            if (verbose) {
+                yprintf("NCL slot #%llu at 0x%08llx: invalid Port 1 tc_count=0x%02x\n",
+                        (unsigned long long)(slot_index + 1u),
+                        (unsigned long long)slot_offset,
+                        (unsigned)p1_tc);
+            }
+            return;
+        }
+
+        if (memcmp(slot_buf + PATCH_NCL_SFP_MAC2_ENTRIES_OFF,
+                   k_sfp_entries_0_10, sizeof(k_sfp_entries_0_10)) != 0 ||
+            memcmp(slot_buf + PATCH_NCL_SFP_MAC2_22_OFF,
+                   k_sfp_entries_18_22 + 32u, PATCH_NCL_SFP_ENTRY_SIZE) != 0) {
+            info->state = PATCH_NCL_SLOT_INVALID;
+            if (verbose) {
+                yprintf("NCL slot #%llu at 0x%08llx: MAC 2 SFP table anchors do not match Hi1620 NCL layout\n",
+                        (unsigned long long)(slot_index + 1u),
+                        (unsigned long long)slot_offset);
+            }
+            return;
+        }
+
+        info->profile = PATCH_NCL_PROFILE_D920S10_PORT1_MAC2;
+        info->target_port = 1u;
+        info->target_mac = 2u;
+        info->tc_count = p1_tc;
+        info->phy_addr = p1_phy;
+        info->media_type = p1_media;
+        info->default_speed = p1_def;
+        info->speed_ability = p1_spd;
+
+        bool spd_unpatched = (p1_spd == PATCH_NCL_SPEED_ABIL_1G_BIT);
+        bool spd_patched = (p1_spd == PATCH_NCL_SPEED_ABIL_1G_10G_25G);
+        uint32_t eq_mode2 = read_le32(slot_buf + PATCH_NCL_SERDES_EQ_MODE2_OFF);
+        uint32_t eq_grp6_w2 = read_le32(slot_buf + PATCH_NCL_SERDES_EQ_GRP6_25G_W2);
+        bool eq_unpatched =
+            (eq_mode2 == PATCH_NCL_SERDES_EQ_MODE_PER_PORT ||
+             eq_mode2 == PATCH_NCL_SERDES_EQ_MODE_CABLE) &&
+            (eq_grp6_w2 != 0u);
+        bool eq_patched =
+            (eq_mode2 == PATCH_NCL_SERDES_EQ_MODE_PER_PORT) &&
+            (eq_grp6_w2 != 0u);
+
+        bool sfp_25g_unpatched = (memcmp(slot_buf + PATCH_NCL_SFP_MAC2_25G_OFF,
+                                         k_sfp_25g_unpatched, sizeof(k_sfp_25g_unpatched)) == 0);
+        bool sfp_10g_unpatched = (memcmp(slot_buf + PATCH_NCL_SFP_MAC2_10G_OFF,
+                                         k_sfp_s10_10g_unpatched, sizeof(k_sfp_s10_10g_unpatched)) == 0);
+        bool sfp_10g_patched = (memcmp(slot_buf + PATCH_NCL_SFP_MAC2_10G_OFF,
+                                       k_sfp_entries_18_22, PATCH_NCL_SFP_MAC2_10G_LEN) == 0);
+        bool sfp_fb_unpatched = (memcmp(slot_buf + PATCH_NCL_SFP_MAC2_FALLBACK_OFF,
+                                        k_sfp_s10_fallback_unpatched, sizeof(k_sfp_s10_fallback_unpatched)) == 0);
+
+        if (spd_unpatched && eq_unpatched &&
+            sfp_25g_unpatched && sfp_10g_unpatched && sfp_fb_unpatched &&
+            p1_def == PATCH_NCL_SPEED_DEFAULT_1G) {
+            info->state = PATCH_NCL_SLOT_UNPATCHED;
+            info->already_patched = false;
+            return;
+        }
+
+        if (spd_patched && eq_patched &&
+            sfp_25g_legacy_an && sfp_10g_patched && sfp_fb_patched &&
+            (p1_def == PATCH_NCL_SPEED_DEFAULT_1G ||
+             p1_def == PATCH_NCL_SPEED_DEFAULT_10G ||
+             p1_def == PATCH_NCL_SPEED_DEFAULT_25G)) {
+            info->state = PATCH_NCL_SLOT_UNPATCHED;
+            info->already_patched = false;
+            info->legacy_dac_an_on = true;
+            return;
+        }
+
+        if (spd_patched && eq_patched &&
+            sfp_25g_patched && sfp_10g_patched && sfp_fb_patched &&
+            (p1_def == PATCH_NCL_SPEED_DEFAULT_1G ||
+             p1_def == PATCH_NCL_SPEED_DEFAULT_10G ||
+             p1_def == PATCH_NCL_SPEED_DEFAULT_25G)) {
+            info->state = PATCH_NCL_SLOT_PATCHED;
+            info->already_patched = true;
+            return;
+        }
+
+        bool any_sfp_unpatched = sfp_25g_unpatched || sfp_10g_unpatched || sfp_fb_unpatched;
+        bool any_sfp_patched = sfp_25g_patched || sfp_25g_legacy_an || sfp_10g_patched || sfp_fb_patched;
+        bool looks_partial_or_corrupt =
+            spd_unpatched ||
+            spd_patched ||
+            sfp_25g_legacy_an ||
+            (any_sfp_unpatched && any_sfp_patched) ||
+            (sfp_25g_unpatched != sfp_10g_unpatched) ||
+            (sfp_25g_unpatched != sfp_fb_unpatched) ||
+            (sfp_25g_patched != sfp_10g_patched) ||
+            (sfp_25g_patched != sfp_fb_patched) ||
+            (sfp_25g_unpatched && sfp_10g_unpatched && sfp_fb_unpatched) ||
+            (((p1_spd & PATCH_NCL_SPEED_ABIL_25G_BIT) == 0u) && any_sfp_patched);
+
+        if (looks_partial_or_corrupt) {
+            info->state = PATCH_NCL_SLOT_INVALID;
+            if (verbose) {
+                yprintf("NCL slot #%llu at 0x%08llx: partially patched or inconsistent D920S10 Port 1/MAC 2 state "
+                        "(speed_ability=0x%04x, default_speed=0x%02x, eq_mode2=0x%08x, eq_grp6_w2=0x%08x)\n",
+                        (unsigned long long)(slot_index + 1u),
+                        (unsigned long long)slot_offset,
+                        (unsigned)p1_spd,
+                        (unsigned)p1_def,
+                        eq_mode2,
+                        eq_grp6_w2);
+            }
+            return;
+        }
+
+        info->profile = PATCH_NCL_PROFILE_NONE;
         info->state = PATCH_NCL_SLOT_UNSUPPORTED;
         if (verbose) {
-            yprintf("NCL slot #%llu at 0x%08llx: Port 0 already advertises 25G with non-D920L11 layout "
+            yprintf("NCL slot #%llu at 0x%08llx: unsupported Fiber Port 1 configuration "
                     "(speed_ability=0x%04x, default_speed=0x%02x)\n",
                     (unsigned long long)(slot_index + 1u),
                     (unsigned long long)slot_offset,
-                    (unsigned)info->speed_ability,
-                    (unsigned)info->default_speed);
+                    (unsigned)p1_spd,
+                    (unsigned)p1_def);
         }
         return;
     }
 
+    /* Neither D920L11 Port 0 Fiber nor D920S10 Port 1 Fiber (e.g. Copper-only W510). */
     info->state = PATCH_NCL_SLOT_UNSUPPORTED;
     if (verbose) {
-        yprintf("NCL slot #%llu at 0x%08llx: unsupported Fiber Port 0 configuration "
-                "(speed_ability=0x%04x, default_speed=0x%02x)\n",
+        yprintf("NCL slot #%llu at 0x%08llx: no supported Fiber port found "
+                "(Port 0 media=0x%02x %s phy=0x%02x spd=0x%04x; Port 1 media=0x%02x %s phy=0x%02x spd=0x%04x)\n",
                 (unsigned long long)(slot_index + 1u),
                 (unsigned long long)slot_offset,
+                (unsigned)info->media_type,
+                media_type_name(info->media_type),
+                (unsigned)info->phy_addr,
                 (unsigned)info->speed_ability,
-                (unsigned)info->default_speed);
+                (unsigned)p1_media,
+                media_type_name(p1_media),
+                (unsigned)p1_phy,
+                (unsigned)p1_spd);
     }
 }
 
-static void apply_ncl_slot_patch(uint8_t *slot_buf, bool set_default_speed_25g) {
+static void apply_ncl_slot_patch(
+    uint8_t *slot_buf,
+    patch_ncl_profile_t profile,
+    bool set_default_speed_25g
+) {
+    if (profile == PATCH_NCL_PROFILE_D920S10_PORT1_MAC2) {
+        write_le16(slot_buf + PATCH_NCL_PORT1_SPEED_ABIL_OFF, PATCH_NCL_SPEED_ABIL_1G_10G_25G);
+        if (set_default_speed_25g) {
+            slot_buf[PATCH_NCL_PORT1_DEF_SPEED_OFF] = PATCH_NCL_SPEED_DEFAULT_25G;
+        }
+        write_le32(slot_buf + PATCH_NCL_SERDES_EQ_MODE2_OFF, PATCH_NCL_SERDES_EQ_MODE_PER_PORT);
+        memcpy(slot_buf + PATCH_NCL_SFP_MAC2_25G_OFF,
+               k_sfp_25g_patched, sizeof(k_sfp_25g_patched));
+        memcpy(slot_buf + PATCH_NCL_SFP_MAC2_10G_OFF,
+               k_sfp_entries_18_22, PATCH_NCL_SFP_MAC2_10G_LEN);
+        memcpy(slot_buf + PATCH_NCL_SFP_MAC2_FALLBACK_OFF,
+               k_sfp_fallback_patched, sizeof(k_sfp_fallback_patched));
+        return;
+    }
+
     write_le16(slot_buf + PATCH_NCL_PORT0_SPEED_ABIL_OFF, PATCH_NCL_SPEED_ABIL_1G_10G_25G);
     if (set_default_speed_25g) {
         slot_buf[PATCH_NCL_PORT0_DEF_SPEED_OFF] = PATCH_NCL_SPEED_DEFAULT_25G;
@@ -950,11 +1216,11 @@ static bool apply_pll1_site_patch(
 }
 
 typedef enum ncl_region_status {
-    NCL_STATUS_PATCHABLE = 0,       /* >=1 populated slots, all D920L11 UNPATCHED */
-    NCL_STATUS_ALREADY_PATCHED = 1, /* >=1 populated slots, all D920L11 PATCHED */
-    NCL_STATUS_PARTIAL_PATCHED = 2, /* >=1 populated slots, mix of D920L11 PATCHED & UNPATCHED */
-    NCL_STATUS_NO_L11_NCL = 3,      /* all EMPTY, or all populated slots are non-L11 UNSUPPORTED */
-    NCL_STATUS_ERROR = 4,           /* INVALID slot, non-contiguous gap, or mixed UNSUPPORTED + L11 */
+    NCL_STATUS_PATCHABLE = 0,       /* >=1 populated slots, all supported UNPATCHED */
+    NCL_STATUS_ALREADY_PATCHED = 1, /* >=1 populated slots, all supported PATCHED */
+    NCL_STATUS_PARTIAL_PATCHED = 2, /* >=1 populated slots, mix of PATCHED & UNPATCHED */
+    NCL_STATUS_NO_SUPPORTED_NCL = 3,/* all EMPTY, or all populated slots are UNSUPPORTED */
+    NCL_STATUS_ERROR = 4,           /* INVALID slot, gap, mixed profiles, or mixed UNSUPPORTED + supported */
 } ncl_region_status_t;
 
 static ncl_region_status_t inspect_ncl_region_classified(
@@ -969,6 +1235,7 @@ static ncl_region_status_t inspect_ncl_region_classified(
     size_t count_unpatched = 0u;
     size_t count_patched = 0u;
     size_t count_unsupported = 0u;
+    patch_ncl_profile_t seen_profile = PATCH_NCL_PROFILE_NONE;
 
     for (size_t i = 0; i < PATCH_NCL_SLOT_COUNT; i++) {
         size_t slot_rel = i * PATCH_NCL_SLOT_SIZE;
@@ -993,11 +1260,25 @@ static ncl_region_status_t inspect_ncl_region_classified(
 
         rep->slots_found++;
 
-        if (info->state == PATCH_NCL_SLOT_UNPATCHED) {
-            count_unpatched++;
-        } else if (info->state == PATCH_NCL_SLOT_PATCHED) {
-            count_patched++;
-            rep->slots_already_patched++;
+        if (info->state == PATCH_NCL_SLOT_UNPATCHED || info->state == PATCH_NCL_SLOT_PATCHED) {
+            if (seen_profile == PATCH_NCL_PROFILE_NONE) {
+                seen_profile = info->profile;
+            } else if (seen_profile != info->profile) {
+                has_invalid = true;
+                if (verbose) {
+                    yprintf("NCL slot #%llu at 0x%08llx has mismatched board profile %s (previous slots: %s)\n",
+                            (unsigned long long)(i + 1u),
+                            (unsigned long long)slot_off,
+                            profile_name(info->profile),
+                            profile_name(seen_profile));
+                }
+            }
+            if (info->state == PATCH_NCL_SLOT_UNPATCHED) {
+                count_unpatched++;
+            } else {
+                count_patched++;
+                rep->slots_already_patched++;
+            }
         } else if (info->state == PATCH_NCL_SLOT_UNSUPPORTED) {
             count_unsupported++;
         } else {
@@ -1009,13 +1290,13 @@ static ncl_region_status_t inspect_ncl_region_classified(
         return NCL_STATUS_ERROR;
     }
     if (rep->slots_found == 0u) {
-        return NCL_STATUS_NO_L11_NCL;
+        return NCL_STATUS_NO_SUPPORTED_NCL;
     }
     if (count_unsupported > 0u) {
         if (count_unpatched > 0u || count_patched > 0u) {
             return NCL_STATUS_ERROR;
         }
-        return NCL_STATUS_NO_L11_NCL;
+        return NCL_STATUS_NO_SUPPORTED_NCL;
     }
     if (count_patched == rep->slots_found) {
         return NCL_STATUS_ALREADY_PATCHED;
@@ -1024,6 +1305,37 @@ static ncl_region_status_t inspect_ncl_region_classified(
         return NCL_STATUS_PATCHABLE;
     }
     return NCL_STATUS_PARTIAL_PATCHED;
+}
+
+static bool validate_ncl_options(const patch_ncl_options_t *opts, bool verbose) {
+    if (!opts) {
+        return true;
+    }
+    if (opts->no_pll1 && opts->pll1_only) {
+        if (verbose) {
+            yprintf("Error: --no-pll1 and --pll1-only cannot be used together\n");
+        }
+        return false;
+    }
+    if (opts->no_pll1 && opts->patch_nic_pll1_2g) {
+        if (verbose) {
+            yprintf("Error: --no-pll1 and --nic-pll1-2g cannot be used together\n");
+        }
+        return false;
+    }
+    if (opts->pll1_only && opts->patch_nic_pll1_2g) {
+        if (verbose) {
+            yprintf("Error: --nic-pll1-2g and --pll1-only cannot be used together\n");
+        }
+        return false;
+    }
+    if (opts->pll1_only && opts->set_default_speed_25g) {
+        if (verbose) {
+            yprintf("Error: --pll1-only cannot be combined with --default-speed-25g\n");
+        }
+        return false;
+    }
+    return true;
 }
 
 int patch_ncl_patch_region(
@@ -1036,6 +1348,10 @@ int patch_ncl_patch_region(
     patch_ncl_report_t local_report;
     patch_ncl_report_t *rep = report ? report : &local_report;
     memset(rep, 0, sizeof(*rep));
+
+    if (!validate_ncl_options(opts, true)) {
+        return 1;
+    }
 
     bool dry_run = opts ? opts->dry_run : false;
     bool set_def_25g = opts ? opts->set_default_speed_25g : false;
@@ -1050,7 +1366,7 @@ int patch_ncl_patch_region(
 
     ncl_region_status_t st = inspect_ncl_region_classified(region_buf, base_flash_offset, rep, true);
 
-    if (st == NCL_STATUS_NO_L11_NCL) {
+    if (st == NCL_STATUS_NO_SUPPORTED_NCL) {
         if (rep->slots_found == 0u) {
             yprintf("NCL slot #1 at 0x%08llx is empty (all 0xFF); slot 0 is required\n",
                     (unsigned long long)base_flash_offset);
@@ -1067,17 +1383,20 @@ int patch_ncl_patch_region(
     for (size_t i = 0; i < PATCH_NCL_SLOT_COUNT; i++) {
         patch_ncl_slot_info_t *info = &rep->slots[i];
         if (info->state == PATCH_NCL_SLOT_UNPATCHED) {
-            iprintf("Found patchable D920L11 NCL slot #%llu at 0x%08llx "
+            iprintf("Found %s %s NCL slot #%llu at 0x%08llx "
                     "(media=Fiber, speed_ability=0x%04x, default_speed=0x%02x)\n",
+                    info->legacy_dac_an_on ? "upgradeable (legacy DAC AN-ON -> AN-OFF)" : "patchable",
+                    profile_name(info->profile),
                     (unsigned long long)(i + 1u),
                     (unsigned long long)info->slot_offset,
                     (unsigned)info->speed_ability,
                     (unsigned)info->default_speed);
         } else if (info->state == PATCH_NCL_SLOT_PATCHED) {
-            yprintf("NCL slot #%llu at 0x%08llx is already patched for 25G "
+            yprintf("NCL slot #%llu at 0x%08llx [%s] is already patched for 25G "
                     "(speed_ability=0x%04x, default_speed=0x%02x)\n",
                     (unsigned long long)(i + 1u),
                     (unsigned long long)info->slot_offset,
+                    profile_name(info->profile),
                     (unsigned)info->speed_ability,
                     (unsigned)info->default_speed);
         }
@@ -1097,7 +1416,7 @@ int patch_ncl_patch_region(
             continue;
         }
         size_t slot_rel = i * PATCH_NCL_SLOT_SIZE;
-        apply_ncl_slot_patch(region_buf + slot_rel, set_def_25g);
+        apply_ncl_slot_patch(region_buf + slot_rel, rep->slots[i].profile, set_def_25g);
         rep->slots[i].speed_ability = PATCH_NCL_SPEED_ABIL_1G_10G_25G;
         if (set_def_25g) {
             rep->slots[i].default_speed = PATCH_NCL_SPEED_DEFAULT_25G;
@@ -1107,6 +1426,93 @@ int patch_ncl_patch_region(
     }
 
     return 0;
+}
+
+bool patch_ncl_check_imp_chunks(
+    const uint8_t ver_chunk[PATCH_NCL_IMP_VER_SIZE],
+    const uint8_t stub_chunk[PATCH_NCL_IMP_CGE_STUB_SIZE],
+    char *imp_version_out,
+    size_t imp_version_cap
+) {
+    if (imp_version_out != NULL && imp_version_cap > 0u) {
+        imp_version_out[0] = '\0';
+    }
+    if (ver_chunk == NULL || stub_chunk == NULL) {
+        return false;
+    }
+
+    size_t ver_len = 0u;
+    bool found_nul = false;
+    bool printable = true;
+    for (size_t i = 0u; i < PATCH_NCL_IMP_VER_SIZE; i++) {
+        uint8_t c = ver_chunk[i];
+        if (c == 0x00u) {
+            found_nul = true;
+            ver_len = i;
+            break;
+        }
+        if (c < 0x20u || c > 0x7Eu) {
+            printable = false;
+            break;
+        }
+    }
+
+    if (printable && found_nul && ver_len > 0u &&
+        imp_version_out != NULL && imp_version_cap > 0u) {
+        size_t copy_len = (ver_len < imp_version_cap - 1u) ? ver_len : (imp_version_cap - 1u);
+        memcpy(imp_version_out, ver_chunk, copy_len);
+        imp_version_out[copy_len] = '\0';
+    }
+
+    bool ver_matches = (memcmp(ver_chunk, PATCH_NCL_IMP_STUBBED_VER,
+                               sizeof(PATCH_NCL_IMP_STUBBED_VER)) == 0);
+    bool stub_matches = (memcmp(stub_chunk, k_imp_cge_stub_bytes,
+                                sizeof(k_imp_cge_stub_bytes)) == 0);
+    return ver_matches && stub_matches;
+}
+
+bool patch_ncl_check_imp_cge_stub(
+    const uint8_t *slice_buf,
+    size_t slice_size,
+    size_t base_flash_offset,
+    patch_ncl_report_t *report
+) {
+    if (report != NULL) {
+        report->imp_checked = false;
+        report->imp_cge_stubbed = false;
+        report->imp_version[0] = '\0';
+    }
+    if (slice_buf == NULL || slice_size == 0u || slice_size > SIZE_MAX - base_flash_offset) {
+        return false;
+    }
+    if (base_flash_offset > PATCH_NCL_IMP_REGION_OFFSET ||
+        slice_size < (PATCH_NCL_IMP_REGION_END - base_flash_offset)) {
+        return false;
+    }
+
+    const uint8_t *ver_ptr = slice_buf + (PATCH_NCL_IMP_VER_OFFSET - base_flash_offset);
+    const uint8_t *stub_ptr = slice_buf + (PATCH_NCL_IMP_CGE_STUB_OFFSET - base_flash_offset);
+    char ver_buf[PATCH_NCL_IMP_VER_SIZE];
+    bool stubbed = patch_ncl_check_imp_chunks(ver_ptr, stub_ptr, ver_buf, sizeof(ver_buf));
+
+    if (report != NULL) {
+        report->imp_checked = true;
+        report->imp_cge_stubbed = stubbed;
+        memcpy(report->imp_version, ver_buf, sizeof(report->imp_version));
+    }
+    return stubbed;
+}
+
+void patch_ncl_warn_imp_cge_stub(const char *imp_version) {
+    const char *ver = (imp_version != NULL && imp_version[0] != '\0')
+                          ? imp_version
+                          : PATCH_NCL_IMP_STUBBED_VER;
+    yprintf("WARNING: 0x400000..0x450000 contains IMP %s with CGE (10G/25G) functions stubbed out!\n"
+            "  NCL + FV00 patching alone will NOT bring up 10G/25G until IMP is replaced with\n"
+            "  D920L11 IMP 10.02.11T51 (320 KiB at 0x400000), e.g.:\n"
+            "    hisispi.efi write --offset 0x400000 -i imp_l11.bin --backup imp_orig.bin \\\n"
+            "      --i-am-really-sure-this-can-brick-my-board\n",
+            ver);
 }
 
 int patch_ncl_scan_and_patch_slice(
@@ -1120,20 +1526,14 @@ int patch_ncl_scan_and_patch_slice(
     patch_ncl_report_t *rep = report ? report : &local_report;
     memset(rep, 0, sizeof(*rep));
 
+    if (!validate_ncl_options(opts, true)) {
+        return 1;
+    }
+
     bool dry_run = opts ? opts->dry_run : false;
     bool set_def_25g = opts ? opts->set_default_speed_25g : false;
-    bool patch_pll1 = opts ? opts->patch_nic_pll1_2g : false;
+    bool no_pll1 = opts ? opts->no_pll1 : false;
     bool pll1_only = opts ? opts->pll1_only : false;
-
-    if (pll1_only && patch_pll1) {
-        yprintf("Error: --nic-pll1-2g and --pll1-only cannot be used together\n");
-        return 1;
-    }
-
-    if (pll1_only && set_def_25g) {
-        yprintf("Error: --pll1-only cannot be combined with --default-speed-25g\n");
-        return 1;
-    }
 
     if (!slice_buf || slice_size == 0u || slice_size > SIZE_MAX - base_flash_offset) {
         yprintf("Invalid BIOS image buffer\n");
@@ -1141,9 +1541,9 @@ int patch_ncl_scan_and_patch_slice(
     }
 
     bool want_ncl = !pll1_only;
-    bool want_pll1 = patch_pll1 || pll1_only;
+    bool want_pll1 = !no_pll1;
 
-    /* Default mode (NCL-only): preserve exact existing behavior. */
+    /* --no-pll1 / --ncl-only mode: validate & patch NCL region only. */
     if (want_ncl && !want_pll1) {
         if (base_flash_offset > PATCH_NCL_REGION_OFFSET ||
             slice_size < (PATCH_NCL_MIN_IMAGE_SIZE - base_flash_offset)) {
@@ -1153,16 +1553,23 @@ int patch_ncl_scan_and_patch_slice(
                     (unsigned)PATCH_NCL_MIN_IMAGE_SIZE);
             return 1;
         }
-        return patch_ncl_patch_region(
+        int rc = patch_ncl_patch_region(
             slice_buf + (PATCH_NCL_REGION_OFFSET - base_flash_offset),
             PATCH_NCL_REGION_SIZE,
             PATCH_NCL_REGION_OFFSET,
             opts,
             rep
         );
+        if (patch_ncl_check_imp_cge_stub(slice_buf, slice_size, base_flash_offset, rep)) {
+            patch_ncl_warn_imp_cge_stub(rep->imp_version);
+        }
+        return rc;
     }
 
-    /* Phase 1A: inspect NCL if requested (--nic-pll1-2g without --pll1-only). */
+    /* Check IMP firmware region (0x400000..0x450000) if present in slice (warning only). */
+    bool imp_stubbed = patch_ncl_check_imp_cge_stub(slice_buf, slice_size, base_flash_offset, rep);
+
+    /* Phase 1A: inspect NCL if requested (default mode / --nic-pll1-2g without --pll1-only). */
     size_t ncl_to_patch = 0u;
     if (!want_ncl) {
         rep->ncl_skipped = true;
@@ -1179,9 +1586,10 @@ int patch_ncl_scan_and_patch_slice(
         const uint8_t *ncl_ptr = slice_buf + (PATCH_NCL_REGION_OFFSET - base_flash_offset);
         ncl_region_status_t ncl_st = inspect_ncl_region_classified(ncl_ptr, PATCH_NCL_REGION_OFFSET, rep, true);
 
-        if (ncl_st == NCL_STATUS_NO_L11_NCL) {
+        if (ncl_st == NCL_STATUS_NO_SUPPORTED_NCL) {
             rep->ncl_skipped = true;
-            yprintf("Warning: no D920L11 Fiber NCL found at 0x%08x; skipping NCL and proceeding with FV00 NIC_PLL1\n",
+            yprintf("Warning: no supported Hi1620 Fiber NCL (D920L11 Port 0 / D920S10 Port 1) found at 0x%08x; "
+                    "skipping NCL and proceeding with FV00 NIC_PLL1\n",
                     (unsigned)PATCH_NCL_REGION_OFFSET);
         } else if (ncl_st == NCL_STATUS_ERROR) {
             return 1;
@@ -1193,8 +1601,10 @@ int patch_ncl_scan_and_patch_slice(
             for (size_t i = 0; i < PATCH_NCL_SLOT_COUNT; i++) {
                 const patch_ncl_slot_info_t *info = &rep->slots[i];
                 if (info->state == PATCH_NCL_SLOT_UNPATCHED) {
-                    iprintf("Found patchable D920L11 NCL slot #%llu at 0x%08llx "
+                    iprintf("Found %s %s NCL slot #%llu at 0x%08llx "
                             "(media=Fiber, speed_ability=0x%04x, default_speed=0x%02x)\n",
+                            info->legacy_dac_an_on ? "upgradeable (legacy DAC AN-ON -> AN-OFF)" : "patchable",
+                            profile_name(info->profile),
                             (unsigned long long)(i + 1u),
                             (unsigned long long)info->slot_offset,
                             (unsigned)info->speed_ability,
@@ -1211,7 +1621,14 @@ int patch_ncl_scan_and_patch_slice(
 
     /* Phase 1B: scan and validate FV00 NIC_PLL1 sites atomically before mutating anything. */
     if (!scan_fv_pll1_sites(slice_buf, slice_size, base_flash_offset, rep, true)) {
+        if (imp_stubbed) {
+            patch_ncl_warn_imp_cge_stub(rep->imp_version);
+        }
         return 1;
+    }
+
+    if (imp_stubbed) {
+        patch_ncl_warn_imp_cge_stub(rep->imp_version);
     }
 
     if (rep->pll1_sites_invalid > 0u) {
@@ -1251,7 +1668,7 @@ int patch_ncl_scan_and_patch_slice(
             if (rep->slots[i].state != PATCH_NCL_SLOT_UNPATCHED) {
                 continue;
             }
-            apply_ncl_slot_patch(ncl_ptr + i * PATCH_NCL_SLOT_SIZE, set_def_25g);
+            apply_ncl_slot_patch(ncl_ptr + i * PATCH_NCL_SLOT_SIZE, rep->slots[i].profile, set_def_25g);
             rep->slots[i].speed_ability = PATCH_NCL_SPEED_ABIL_1G_10G_25G;
             if (set_def_25g) {
                 rep->slots[i].default_speed = PATCH_NCL_SPEED_DEFAULT_25G;
@@ -1331,22 +1748,20 @@ int patch_ncl_verify_slice(
     patch_ncl_report_t *rep = report ? report : &local_report;
     memset(rep, 0, sizeof(*rep));
 
+    if (!validate_ncl_options(opts, false)) {
+        return -1;
+    }
+
     bool set_def_25g = opts ? opts->set_default_speed_25g : false;
-    bool patch_pll1 = opts ? opts->patch_nic_pll1_2g : false;
+    bool no_pll1 = opts ? opts->no_pll1 : false;
     bool pll1_only = opts ? opts->pll1_only : false;
 
-    if (pll1_only && patch_pll1) {
-        return -1;
-    }
-    if (pll1_only && set_def_25g) {
-        return -1;
-    }
     if (!slice_buf || slice_size == 0u || slice_size > SIZE_MAX - base_flash_offset) {
         return -1;
     }
 
     bool want_ncl = !pll1_only;
-    bool want_pll1 = patch_pll1 || pll1_only;
+    bool want_pll1 = !no_pll1;
 
     if (want_ncl && !want_pll1) {
         if (base_flash_offset > PATCH_NCL_REGION_OFFSET ||
@@ -1359,11 +1774,14 @@ int patch_ncl_verify_slice(
             PATCH_NCL_REGION_OFFSET,
             rep
         );
+        (void)patch_ncl_check_imp_cge_stub(slice_buf, slice_size, base_flash_offset, rep);
         if (rc == 0 && set_def_25g && !ncl_slots_have_default_25g(rep)) {
             return 1;
         }
         return rc;
     }
+
+    (void)patch_ncl_check_imp_cge_stub(slice_buf, slice_size, base_flash_offset, rep);
 
     bool ncl_all_patched = true;
     if (!want_ncl) {
@@ -1375,7 +1793,7 @@ int patch_ncl_verify_slice(
         }
         const uint8_t *ncl_ptr = slice_buf + (PATCH_NCL_REGION_OFFSET - base_flash_offset);
         ncl_region_status_t ncl_st = inspect_ncl_region_classified(ncl_ptr, PATCH_NCL_REGION_OFFSET, rep, false);
-        if (ncl_st == NCL_STATUS_NO_L11_NCL) {
+        if (ncl_st == NCL_STATUS_NO_SUPPORTED_NCL) {
             rep->ncl_skipped = true;
         } else if (ncl_st == NCL_STATUS_ERROR) {
             return -1;
@@ -1480,6 +1898,7 @@ enum {
     OPT_VERIFY,
     OPT_YES,
     OPT_DEFAULT_SPEED_25G,
+    OPT_NO_PLL1,
     OPT_NIC_PLL1_2G,
     OPT_PLL1_ONLY,
 };
@@ -1493,6 +1912,8 @@ static const cli_option_t patch_ncl_opts[] = {
     { "yes",               'y',  CLI_ARG_NONE,     OPT_YES },
     { "default-speed-25g", '\0', CLI_ARG_NONE,     OPT_DEFAULT_SPEED_25G },
     { "set-default-25g",   '\0', CLI_ARG_NONE,     OPT_DEFAULT_SPEED_25G },
+    { "no-pll1",           '\0', CLI_ARG_NONE,     OPT_NO_PLL1 },
+    { "ncl-only",          '\0', CLI_ARG_NONE,     OPT_NO_PLL1 },
     { "nic-pll1-2g",       '\0', CLI_ARG_NONE,     OPT_NIC_PLL1_2G },
     { "pll1-only",         '\0', CLI_ARG_NONE,     OPT_PLL1_ONLY },
 };
@@ -1500,11 +1921,15 @@ static const cli_option_t patch_ncl_opts[] = {
 static void print_usage(FILE *out, const char *prog) {
     fprintf(out,
             "Usage:\n"
-            "  %s [-y|--yes] [--default-speed-25g] [--nic-pll1-2g|--pll1-only] <input_file> <output_file>\n"
-            "  %s [-y|--yes] [--default-speed-25g] [--nic-pll1-2g|--pll1-only] -i <input_file> -o <output_file>\n"
-            "  %s -n|--dry-run [--default-speed-25g] [--nic-pll1-2g|--pll1-only] [-i] <input_file> [output_file]\n"
-            "  %s --verify [--default-speed-25g] [--nic-pll1-2g|--pll1-only] [-i] <input_file>\n"
+            "  %s [-y|--yes] [--default-speed-25g] [--no-pll1|--pll1-only] <input_file> <output_file>\n"
+            "  %s [-y|--yes] [--default-speed-25g] [--no-pll1|--pll1-only] -i <input_file> -o <output_file>\n"
+            "  %s -n|--dry-run [--default-speed-25g] [--no-pll1|--pll1-only] [-i] <input_file> [output_file]\n"
+            "  %s --verify [--default-speed-25g] [--no-pll1|--pll1-only] [-i] <input_file>\n"
             "  %s -h|--help\n"
+            "\n"
+            "Default behavior:\n"
+            "  Patches BOTH supported Hi1620 Fiber NCL (D920L11 Port 0/MAC 0 or D920S10/TK630/Hi1620s_PC\n"
+            "  Port 1/MAC 2; skips NCL with warning on Copper-only boards) AND FV00 NIC_PLL1 to 2000 MHz.\n"
             "\n"
             "Options:\n"
             "  -h, --help               Show this help message and exit\n"
@@ -1512,10 +1937,10 @@ static void print_usage(FILE *out, const char *prog) {
             "  -o, --out <file>         Output SPI BIOS image (alias for positional <output_file>)\n"
             "  -n, --dry-run            Validate image without creating or modifying files\n"
             "      --verify             Verify target patch state (exit 0=patched, 1=unpatched, 2=error)\n"
-            "      --default-speed-25g  Also update (or verify) Port 0 default_speed 25G (0x02)\n"
-            "                           (default keeps 0x01; incompatible with --pll1-only)\n"
-            "      --nic-pll1-2g        Patch L11 Fiber NCL (if present) AND FV00 NIC_PLL1 to 2000 MHz\n"
-            "                           (skips NCL with a warning on non-L11 images)\n"
+            "      --default-speed-25g  Also update (or verify) target Fiber port default_speed to 25G (0x02)\n"
+            "                           (default leaves stock speed; incompatible with --pll1-only)\n"
+            "      --no-pll1            Skip FV00 NIC_PLL1; operate on NCL region only (alias: --ncl-only)\n"
+            "      --nic-pll1-2g        Explicit/backward-compatible alias for default NCL + FV00 NIC_PLL1 mode\n"
             "      --pll1-only          Skip NCL completely and patch/verify FV00 NIC_PLL1 (2000 MHz) only\n"
             "  -y, --yes                Skip the 3-second warning delay\n",
             prog, prog, prog, prog, prog);
@@ -1584,6 +2009,7 @@ int main(int argc, char **argv) {
     bool verify = false;
     bool skip_sleep = false;
     bool set_def_25g = false;
+    bool no_pll1 = false;
     bool patch_pll1 = false;
     bool pll1_only = false;
     const char *opt_in = NULL;
@@ -1633,6 +2059,9 @@ int main(int argc, char **argv) {
         case OPT_DEFAULT_SPEED_25G:
             set_def_25g = true;
             break;
+        case OPT_NO_PLL1:
+            no_pll1 = true;
+            break;
         case OPT_NIC_PLL1_2G:
             patch_pll1 = true;
             break;
@@ -1676,6 +2105,18 @@ int main(int argc, char **argv) {
         fprintf(stderr, "Error: --dry-run and --verify cannot be used together\n");
         print_usage(stderr, prog);
         return 2;
+    }
+
+    if (no_pll1 && pll1_only) {
+        fprintf(stderr, "Error: --no-pll1 and --pll1-only cannot be used together\n");
+        print_usage(stderr, prog);
+        return verify ? 2 : 1;
+    }
+
+    if (no_pll1 && patch_pll1) {
+        fprintf(stderr, "Error: --no-pll1 and --nic-pll1-2g cannot be used together\n");
+        print_usage(stderr, prog);
+        return verify ? 2 : 1;
     }
 
     if (pll1_only && patch_pll1) {
@@ -1788,14 +2229,15 @@ int main(int argc, char **argv) {
     memset(&opts, 0, sizeof(opts));
     opts.dry_run = dry_run;
     opts.set_default_speed_25g = set_def_25g;
+    opts.no_pll1 = no_pll1;
     opts.patch_nic_pll1_2g = patch_pll1;
     opts.pll1_only = pll1_only;
 
+    bool want_pll1 = !no_pll1;
     patch_ncl_report_t report;
 
     if (verify) {
         int vrc = patch_ncl_verify_image_opts(buf, img_size, &opts, &report);
-        bool want_pll1 = patch_pll1 || pll1_only;
 
         if (pll1_only) {
             printf("NCL region: skipped (--pll1-only)\n");
@@ -1813,6 +2255,19 @@ int main(int argc, char **argv) {
                     printf("NCL slot #%llu at 0x%08llx: INVALID\n",
                            (unsigned long long)(i + 1u),
                            (unsigned long long)info->slot_offset);
+                } else if (info->profile != PATCH_NCL_PROFILE_NONE) {
+                    printf("NCL slot #%llu at 0x%08llx [%s]: %s%s "
+                           "(media=0x%02x %s, phy=0x%02x, speed_ability=0x%04x, default_speed=0x%02x)\n",
+                           (unsigned long long)(i + 1u),
+                           (unsigned long long)info->slot_offset,
+                           profile_name(info->profile),
+                           slot_state_name(info->state),
+                           info->legacy_dac_an_on ? " (legacy DAC AN-ON)" : "",
+                           (unsigned)info->media_type,
+                           media_type_name(info->media_type),
+                           (unsigned)info->phy_addr,
+                           (unsigned)info->speed_ability,
+                           (unsigned)info->default_speed);
                 } else {
                     printf("NCL slot #%llu at 0x%08llx: %s "
                            "(media=0x%02x %s, phy=0x%02x, speed_ability=0x%04x, default_speed=0x%02x)\n",
@@ -1827,7 +2282,7 @@ int main(int argc, char **argv) {
                 }
             }
             if (report.ncl_skipped && want_pll1) {
-                yprintf("Warning: no D920L11 Fiber NCL found; skipped NCL verification\n");
+                yprintf("Warning: no supported Hi1620 Fiber NCL found; skipped NCL verification\n");
             }
         }
 
@@ -1843,6 +2298,10 @@ int main(int argc, char **argv) {
                        (unsigned long long)s->movk_pu_offset,
                        pll1_state_name(s->state));
             }
+        }
+
+        if (report.imp_cge_stubbed) {
+            patch_ncl_warn_imp_cge_stub(report.imp_version);
         }
 
         if (vrc == 0) {
@@ -1879,11 +2338,11 @@ int main(int argc, char **argv) {
             if (pll1_only) {
                 fprintf(stderr, "Verification error: no valid FV00 NIC_PLL1 or corrupt image in %s\n",
                         input_path);
-            } else if (patch_pll1) {
+            } else if (want_pll1) {
                 fprintf(stderr, "Verification error: invalid NCL/FV00 NIC_PLL1 or corrupt image in %s\n",
                         input_path);
             } else {
-                fprintf(stderr, "Verification error: no valid D920L11 Fiber NCL or corrupt image in %s\n",
+                fprintf(stderr, "Verification error: no valid Hi1620 Fiber NCL or corrupt image in %s\n",
                         input_path);
             }
             ret = 2;
@@ -1900,13 +2359,11 @@ int main(int argc, char **argv) {
         goto end;
     }
 
-    bool want_pll1 = patch_pll1 || pll1_only;
-
     if (dry_run) {
         if (!want_pll1) {
             gprintf("Dry-run successful (%llu NCL slot(s) validated, default_speed=%s, no files modified)\n",
                     (unsigned long long)report.slots_found,
-                    set_def_25g ? "25G (0x02)" : "unchanged (0x01)");
+                    set_def_25g ? "25G (0x02)" : "unchanged");
         } else if (report.ncl_skipped) {
             gprintf("Dry-run successful (NCL skipped, %llu/%llu FV00 NIC_PLL1 site(s) to patch to 2000 MHz, no files modified)\n",
                     (unsigned long long)(report.pll1_sites_found - report.pll1_sites_already_patched),
@@ -1916,7 +2373,7 @@ int main(int argc, char **argv) {
                     (unsigned long long)report.slots_found,
                     (unsigned long long)(report.pll1_sites_found - report.pll1_sites_already_patched),
                     (unsigned long long)report.pll1_sites_found,
-                    set_def_25g ? "25G (0x02)" : "unchanged (0x01)");
+                    set_def_25g ? "25G (0x02)" : "unchanged");
         }
         ret = 0;
         goto end;
@@ -1943,7 +2400,7 @@ int main(int argc, char **argv) {
     if (!want_pll1) {
         gprintf("Patch successful (%llu NCL slot(s) patched, default_speed=%s), output file %s created\n",
                 (unsigned long long)report.slots_patched,
-                set_def_25g ? "25G (0x02)" : "unchanged (0x01)",
+                set_def_25g ? "25G (0x02)" : "unchanged",
                 output_path);
     } else if (report.ncl_skipped) {
         gprintf("Patch successful (NCL skipped, %llu FV00 NIC_PLL1 site(s) patched to 2000 MHz), output file %s created\n",
@@ -1953,7 +2410,7 @@ int main(int argc, char **argv) {
         gprintf("Patch successful (%llu NCL slot(s) patched, %llu FV00 NIC_PLL1 site(s) patched to 2000 MHz, default_speed=%s), output file %s created\n",
                 (unsigned long long)report.slots_patched,
                 (unsigned long long)report.pll1_sites_patched,
-                set_def_25g ? "25G (0x02)" : "unchanged (0x01)",
+                set_def_25g ? "25G (0x02)" : "unchanged",
                 output_path);
     }
 

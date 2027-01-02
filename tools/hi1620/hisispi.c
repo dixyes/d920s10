@@ -33,6 +33,7 @@ enum {
     OPT_QUIET,
     OPT_SAFETY_BRICK,
     OPT_DEFAULT_SPEED_25G,
+    OPT_NO_PLL1,
     OPT_NIC_PLL1_2G,
     OPT_PLL1_ONLY,
     OPT_VERIFY,
@@ -51,6 +52,8 @@ static const cli_option_t g_hisispi_opts[] = {
     { "i-am-really-sure-this-can-brick-my-board", 0,   CLI_ARG_NONE,     OPT_SAFETY_BRICK      },
     { "default-speed-25g",                        0,   CLI_ARG_NONE,     OPT_DEFAULT_SPEED_25G },
     { "set-default-25g",                          0,   CLI_ARG_NONE,     OPT_DEFAULT_SPEED_25G },
+    { "no-pll1",                                  0,   CLI_ARG_NONE,     OPT_NO_PLL1           },
+    { "ncl-only",                                 0,   CLI_ARG_NONE,     OPT_NO_PLL1           },
     { "nic-pll1-2g",                              0,   CLI_ARG_NONE,     OPT_NIC_PLL1_2G       },
     { "pll1-only",                                0,   CLI_ARG_NONE,     OPT_PLL1_ONLY         },
     { "verify",                                   0,   CLI_ARG_NONE,     OPT_VERIFY            },
@@ -68,6 +71,7 @@ typedef struct {
     bool        dry_run;
     bool        safety_confirmed;
     bool        default_speed_25g;
+    bool        no_pll1;
     bool        nic_pll1_2g;
     bool        pll1_only;
     bool        verify;
@@ -124,7 +128,7 @@ static void print_usage(void) {
     printf("  verify      Compare SPI NOR region byte-for-byte against -i <file>\n");
     printf("  write       Erase & write -i <file> to SPI NOR (64 KiB aligned, read-back verified)\n");
     printf("  patch-el3   Online scan & patch BL31 MPAM EL3 stub in SPI NOR (changed 64 KiB blocks only)\n");
-    printf("  patch-ncl   Online patch D920L11 25G NCL table and/or FV00 NIC_PLL1 (2000 MHz) in SPI NOR\n\n");
+    printf("  patch-ncl   Online patch Hi1620 25G Fiber NCL (D920L11/D920S10) + FV00 NIC_PLL1 (2000 MHz)\n\n");
     printf("Options:\n");
     printf("  -h, --help          Show this help message and exit\n");
     printf("  -i, --input <f>     Input file path (required for verify and write)\n");
@@ -134,8 +138,9 @@ static void print_usage(void) {
     printf("  --backup <f>        Save original flash region to <f> before any destructive write\n");
     printf("  -n, --dry-run       Validate and show plan without modifying flash\n");
     printf("  --verify            (patch-ncl) Read-only verify patch state (exit 0=patched, 1=unpatched, 2=error)\n");
-    printf("  --default-speed-25g (patch-ncl) Also set Port 0 default_speed from 10G (0x01) to 25G (0x02)\n");
-    printf("  --nic-pll1-2g       (patch-ncl) Patch L11 Fiber NCL (if present) + FV00 NIC_PLL1 to 2000 MHz\n");
+    printf("  --default-speed-25g (patch-ncl) Also set target Fiber port default_speed to 25G (0x02)\n");
+    printf("  --no-pll1           (patch-ncl) Skip FV00 NIC_PLL1; scan/patch 256 KiB NCL only (alias: --ncl-only)\n");
+    printf("  --nic-pll1-2g       (patch-ncl) Explicit alias for default (supported Fiber NCL + FV00 NIC_PLL1 2000 MHz)\n");
     printf("  --pll1-only         (patch-ncl) Skip NCL and patch/verify FV00 NIC_PLL1 (2000 MHz) only\n");
     printf("  -v, --verbose       Enable verbose logging\n");
     printf("  -q, --quiet         Suppress non-error output\n");
@@ -1135,6 +1140,17 @@ static const char *hisispi_pll1_state_name(
     }
 }
 
+static const char *hisispi_profile_name(patch_ncl_profile_t profile) {
+    switch (profile) {
+    case PATCH_NCL_PROFILE_D920L11_PORT0_MAC0:
+        return "D920L11 Port 0/MAC 0";
+    case PATCH_NCL_PROFILE_D920S10_PORT1_MAC2:
+        return "D920S10 Port 1/MAC 2";
+    default:
+        return NULL;
+    }
+}
+
 static void print_ncl_report(
     const patch_ncl_report_t *report,
     bool want_pll1,
@@ -1158,15 +1174,30 @@ static void print_ncl_report(
             } else if (si->state == PATCH_NCL_SLOT_INVALID) {
                 log_info("  Slot #%zu at 0x%08zx: INVALID\n", i + 1u, si->slot_offset);
             } else {
-                log_info("  Slot #%zu at 0x%08zx: %s (media=0x%02x, phy=0x%02x, speed_ability=0x%04x, default_speed=0x%02x)%s\n",
-                         i + 1u,
-                         si->slot_offset,
-                         hisispi_slot_state_name(si->state, si->already_patched, planned),
-                         (unsigned)si->media_type,
-                         (unsigned)si->phy_addr,
-                         (unsigned)si->speed_ability,
-                         (unsigned)si->default_speed,
-                         si->already_patched ? " [ALREADY PATCHED]" : "");
+                const char *prof = hisispi_profile_name(si->profile);
+                if (prof != NULL) {
+                    log_info("  Slot #%zu at 0x%08zx [%s]: %s (media=0x%02x, phy=0x%02x, speed_ability=0x%04x, default_speed=0x%02x)%s%s\n",
+                             i + 1u,
+                             si->slot_offset,
+                             prof,
+                             hisispi_slot_state_name(si->state, si->already_patched, planned),
+                             (unsigned)si->media_type,
+                             (unsigned)si->phy_addr,
+                             (unsigned)si->speed_ability,
+                             (unsigned)si->default_speed,
+                             si->legacy_dac_an_on ? " [LEGACY DAC AN-ON]" : "",
+                             si->already_patched ? " [ALREADY PATCHED]" : "");
+                } else {
+                    log_info("  Slot #%zu at 0x%08zx: %s (media=0x%02x, phy=0x%02x, speed_ability=0x%04x, default_speed=0x%02x)%s\n",
+                             i + 1u,
+                             si->slot_offset,
+                             hisispi_slot_state_name(si->state, si->already_patched, planned),
+                             (unsigned)si->media_type,
+                             (unsigned)si->phy_addr,
+                             (unsigned)si->speed_ability,
+                             (unsigned)si->default_speed,
+                             si->already_patched ? " [ALREADY PATCHED]" : "");
+                }
             }
         }
     }
@@ -1198,6 +1229,31 @@ static void print_ncl_report(
     }
 }
 
+static void hisispi_probe_imp_cge_stub(
+    HISI_SPI_FLASH_PROTOCOL *norp,
+    patch_ncl_report_t *report
+) {
+    if (norp == NULL || norp->Read == NULL || report == NULL || report->imp_checked) {
+        return;
+    }
+
+    uint8_t ver_chunk[PATCH_NCL_IMP_VER_SIZE];
+    uint8_t stub_chunk[PATCH_NCL_IMP_CGE_STUB_SIZE];
+
+    if (EFI_ERROR(norp->Read(norp, PATCH_NCL_IMP_VER_OFFSET, ver_chunk, sizeof(ver_chunk))) ||
+        EFI_ERROR(norp->Read(norp, PATCH_NCL_IMP_CGE_STUB_OFFSET, stub_chunk, sizeof(stub_chunk)))) {
+        return;
+    }
+
+    report->imp_checked = true;
+    report->imp_cge_stubbed = patch_ncl_check_imp_chunks(
+        ver_chunk,
+        stub_chunk,
+        report->imp_version,
+        sizeof(report->imp_version)
+    );
+}
+
 static int cmd_patch_ncl(const hisispi_args_t *args) {
     if (args->input_path != NULL || args->output_path != NULL) {
         log_error("[hisispi] Error: -i/--input and -o/--output are not valid with 'patch-ncl'\n");
@@ -1214,6 +1270,16 @@ static int cmd_patch_ncl(const hisispi_args_t *args) {
         return 2;
     }
 
+    if (args->no_pll1 && args->pll1_only) {
+        log_error("[hisispi] Error: --no-pll1 and --pll1-only cannot be used together\n");
+        return args->verify ? 2 : 1;
+    }
+
+    if (args->no_pll1 && args->nic_pll1_2g) {
+        log_error("[hisispi] Error: --no-pll1 and --nic-pll1-2g cannot be used together\n");
+        return args->verify ? 2 : 1;
+    }
+
     if (args->pll1_only && args->nic_pll1_2g) {
         log_error("[hisispi] Error: --nic-pll1-2g and --pll1-only cannot be used together\n");
         return args->verify ? 2 : 1;
@@ -1224,7 +1290,7 @@ static int cmd_patch_ncl(const hisispi_args_t *args) {
         return args->verify ? 2 : 1;
     }
 
-    bool want_pll1 = args->nic_pll1_2g || args->pll1_only;
+    bool want_pll1 = !args->no_pll1;
 
     uint64_t def_offset = args->pll1_only
                               ? (uint64_t)PATCH_NCL_FV_SCAN_MIN_OFFSET
@@ -1232,7 +1298,7 @@ static int cmd_patch_ncl(const hisispi_args_t *args) {
     uint64_t offset = args->has_offset ? args->offset : def_offset;
 
     uint64_t def_length;
-    if (args->pll1_only || args->nic_pll1_2g) {
+    if (want_pll1) {
         def_length = (offset < (uint64_t)HISISPI_DEFAULT_SIZE)
                          ? ((uint64_t)HISISPI_DEFAULT_SIZE - offset)
                          : 0u;
@@ -1294,8 +1360,8 @@ static int cmd_patch_ncl(const hisispi_args_t *args) {
              (unsigned long long)(offset + length),
              (unsigned long long)length,
              args->pll1_only ? "FV00 NIC_PLL1 scan"
-                             : (args->nic_pll1_2g ? "NCL 25G + FV00 NIC_PLL1 scan"
-                                                  : "D920L11 25G NCL scan"));
+                             : (want_pll1 ? "NCL 25G + FV00 NIC_PLL1 scan"
+                                          : "Hi1620 25G NCL scan"));
 
     for (uint64_t done = 0; done < length; done += HISISPI_IO_CHUNK_SIZE) {
         uint32_t cur_off = (uint32_t)(offset + done);
@@ -1311,6 +1377,7 @@ static int cmd_patch_ncl(const hisispi_args_t *args) {
     memset(&opts, 0, sizeof(opts));
     opts.dry_run = false;
     opts.set_default_speed_25g = args->default_speed_25g;
+    opts.no_pll1 = args->no_pll1;
     opts.patch_nic_pll1_2g = args->nic_pll1_2g;
     opts.pll1_only = args->pll1_only;
 
@@ -1319,7 +1386,11 @@ static int cmd_patch_ncl(const hisispi_args_t *args) {
 
     if (args->verify) {
         int vrc = patch_ncl_verify_slice(orig_buf, (size_t)length, (size_t)offset, &opts, &report);
+        hisispi_probe_imp_cge_stub(norp, &report);
         print_ncl_report(&report, want_pll1, args->pll1_only, false);
+        if (report.imp_cge_stubbed) {
+            patch_ncl_warn_imp_cge_stub(report.imp_version);
+        }
         if (vrc == 0) {
             log_ok("[hisispi] Verify PASSED: target patch state verified\n");
             ret = 0;
@@ -1342,7 +1413,14 @@ static int cmd_patch_ncl(const hisispi_args_t *args) {
         &opts,
         &report
     );
+    bool imp_checked_in_lib = report.imp_checked;
+    if (!imp_checked_in_lib) {
+        hisispi_probe_imp_cge_stub(norp, &report);
+    }
     print_ncl_report(&report, want_pll1, args->pll1_only, true);
+    if (!imp_checked_in_lib && report.imp_cge_stubbed) {
+        patch_ncl_warn_imp_cge_stub(report.imp_version);
+    }
     if (patch_rc != 0) {
         log_error("[hisispi] Error: patch-ncl scan/patch failed (rc=%d); flash was NOT modified\n",
                   patch_rc);
@@ -1389,7 +1467,7 @@ static int cmd_patch_ncl(const hisispi_args_t *args) {
     } else {
         log_warn("  NCL slots      : %zu to patch (default_speed=%s)\n",
                  report.slots_patched,
-                 args->default_speed_25g ? "25G (0x02)" : "unchanged (0x01)");
+                 args->default_speed_25g ? "25G (0x02)" : "unchanged");
     }
     if (want_pll1) {
         log_warn("  FV00 NIC_PLL1  : %zu / %zu site(s) to patch to 2000 MHz\n",
@@ -1561,6 +1639,9 @@ int hisispi_run(int argc, char **argv) {
             case OPT_DEFAULT_SPEED_25G:
                 args.default_speed_25g = true;
                 break;
+            case OPT_NO_PLL1:
+                args.no_pll1 = true;
+                break;
             case OPT_NIC_PLL1_2G:
                 args.nic_pll1_2g = true;
                 break;
@@ -1615,8 +1696,8 @@ int hisispi_run(int argc, char **argv) {
         return cmd_patch_ncl(&args);
     }
 
-    if (args.nic_pll1_2g || args.pll1_only || args.verify || args.default_speed_25g) {
-        log_error("[hisispi] Error: --default-speed-25g, --nic-pll1-2g, --pll1-only, and --verify are only valid with 'patch-ncl'\n");
+    if (args.no_pll1 || args.nic_pll1_2g || args.pll1_only || args.verify || args.default_speed_25g) {
+        log_error("[hisispi] Error: --default-speed-25g, --no-pll1, --nic-pll1-2g, --pll1-only, and --verify are only valid with 'patch-ncl'\n");
         return args.verify ? 2 : 1;
     }
 

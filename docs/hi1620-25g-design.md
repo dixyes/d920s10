@@ -136,7 +136,7 @@ Scope (\_SB)
 
 ---
 
-## 4. Part 2: `patch_ncl` & `hisispi` — Optional `FV00` `NIC_PLL1` 2 GHz Patch
+## 4. Part 2: `patch_ncl` & `hisispi` — Default `FV00` `NIC_PLL1` 2 GHz & Multi-Board NCL Patch
 
 ### 4.1 Firmware Boundary & Safety Analysis
 - **Target ONLY unsigned `FV00`** (UEFI SEC volume, e.g., `0x800000..0x860000` on 16 MiB desktop images):
@@ -171,22 +171,29 @@ bl   MmioWrite32             ; 0x94xxxxxx
 
 ### 4.3 CLI Semantics (`patch_ncl` & `hisispi`)
 
-| Invocation | NCL Partition | `FV00` `NIC_PLL1` | Behavior on non-L11 image (no Fiber NCL) |
+Supported NCL Fiber profiles:
+- **D920L11 / PT620**: Port 0 (`0x00d0`, MAC 0) Fiber `0x0003` -> `0x0007`, SerDes `eq_mode[0]` (`0x0ba0`) -> `PER_PORT`, MAC 0 SFP entries `[11..17]` + `[23]`.
+- **D920S10 / TK630 / Hi1620s_PC**: Port 1 (`0x00f0`, MAC 2) Fiber `0x0001` -> `0x0007` (Port 0 Copper untouched), SerDes `eq_mode[2]` (`0x0ba8`) -> `PER_PORT`, MAC 2 SFP (`0x1368`, hdr `0x00000011`) entries `[11..17]` + `[18..21]` + `[23]`.
+- **Entry `[11]` (25GBASE-CR passive copper DAC)**: Uses AN OFF (`02 05 01 00 EC 00 00 00`, `f0=0x02`, `spd_def=0x05`, `fec_def=0x01`, `speed_mask=0x000000EC`), matching all unwiped stock Huawei MAC SFP tables and verified live on D920S10 + Mellanox CX4-Lx 3m 25G passive DAC at 0 effective errors. Legacy images previously patched with AN ON (`01 05 01 00 FC 01 00 00`) are recognized as cleanly upgradeable (`--verify` returns `1`; re-running `patch_ncl` / `hisispi.efi patch-ncl` updates only entry `[11]`, 3 bytes per slot).
+- **D920S10 / TK630 / Hi1620s_PC CGE-stubbed IMP `10.01.10T13` (`0x400000..0x450000`, 320 KiB)**: Stock S10/TK630/Hi1620s_PC BIOS images ship IMP `10.01.10T13` (`0x44ffe0` = `"10.01.10T13\0"`) where all CGE (10G/25G+) functions are compiled out as empty stubs (`movs r0, #0; bx lr` at `0x40d50c`: `00 20 70 47 fc e7 00 bf 00 20 70 47`). `patch_ncl` (on full images/slices covering `0x400000..0x450000`) and `hisispi.efi patch-ncl` (via a 44-byte read-only SPI probe) detect this signature and emit an actionable `WARNING` without modifying `0x400000..0x450000` or failing `--verify`. Bringing up 10G/25G on D920S10/TK630/Hi1620s_PC requires replacing the 320 KiB IMP region with D920L11 IMP `10.02.11T51` (`0x44ffe0` = `"10.02.11T51\0"`, full CGE + GPIO SFP support) via `hisispi.efi write --offset 0x400000 -i imp_l11.bin --backup imp_orig.bin --i-am-really-sure-this-can-brick-my-board`.
+
+| Invocation | NCL Partition | `FV00` `NIC_PLL1` | Behavior on unsupported NCL (e.g. Copper-only W510) |
 | --- | --- | --- | --- |
-| `patch_ncl in out` (default) | Patch 25G | Untouched | Fails (existing behavior) |
-| `patch_ncl --nic-pll1-2g in out` | Patch 25G if L11 Fiber NCL present | Patch to 2000 MHz | Warns/skips NCL, patches `FV00` only |
-| `patch_ncl --pll1-only in out` | Untouched (even on L11) | Patch to 2000 MHz | Patches `FV00` only |
-| `patch_ncl --verify in` | Verify 25G | Not checked | Existing behavior |
-| `patch_ncl --verify --nic-pll1-2g in` | Verify 25G (if L11 Fiber NCL) | Verify 2000 MHz | Verifies `FV00` 2000 MHz |
+| `patch_ncl in out` (default; alias `--nic-pll1-2g`) | Patch 25G if L11 or S10 Fiber NCL present | Patch to 2000 MHz | Warns/skips NCL, patches `FV00` only |
+| `patch_ncl --no-pll1 in out` (alias `--ncl-only`) | Patch 25G (L11 or S10) | Untouched | Fails |
+| `patch_ncl --pll1-only in out` | Untouched (even on L11/S10) | Patch to 2000 MHz | Patches `FV00` only |
+| `patch_ncl --verify in` (default; alias `--nic-pll1-2g`) | Verify 25G (if L11 or S10 Fiber NCL) | Verify 2000 MHz | Verifies `FV00` 2000 MHz |
+| `patch_ncl --verify --no-pll1 in` | Verify 25G (L11 or S10) | Not checked | Fails (`exit 2`) |
 | `patch_ncl --verify --pll1-only in` | Not checked | Verify 2000 MHz | Verifies `FV00` 2000 MHz |
 
-- Mutual exclusion: `--default-speed-25g` (alias `--set-default-25g`) + `--pll1-only` rejected with usage error (since NCL is not modified in `--pll1-only`). When combined with `--verify` (and not `--pll1-only`), `--default-speed-25g` additionally verifies `default_speed == 0x02`.
-- `hisispi.efi`: expose `--nic-pll1-2g` and `--pll1-only` on `patch-ncl` subcommand, flashing **only the modified 64 KiB erase blocks** (the NCL slots and/or the 64 KiB block(s) in `FV00` containing the patched `movk` instructions), with read-back verify just like NCL patching.
+- Mutual exclusion: `--no-pll1` + `--pll1-only`, `--no-pll1` + `--nic-pll1-2g`, `--nic-pll1-2g` + `--pll1-only`, and `--default-speed-25g` (alias `--set-default-25g`) + `--pll1-only` are rejected with usage errors. When combined with `--verify` (and not `--pll1-only`), `--default-speed-25g` additionally verifies target port `default_speed == 0x02`.
+- `hisispi.efi`: `patch-ncl` defaults to reading `[0x480000, 0x1000000)` to patch/verify both supported Fiber NCL and `FV00` `NIC_PLL1` (flashing **only the modified 64 KiB erase blocks** with read-back verify); `--no-pll1` (`--ncl-only`) reads only the 256 KiB NCL region `[0x480000, 0x4C0000)`, and `--pll1-only` reads `[0x800000, 0x1000000)`.
 
 ### 4.4 Verification Summary
 - Offline unit tests in `tests/test_patch_ncl.c` and `tests/test_hisispi.c` against synthetic fixtures + real BIOS regression checks across all verified Hi1620 desktop BIOSes (`D920L11`, `PT620`, `D920S10`, `TK630`, `Hi1620s_PC`, `W510` dual-FV):
-  - Confirm exact byte diff is strictly 2 `movk` instructions (4 changed bytes: 2 bytes per instruction) per patched `NIC_PLL1` site (e.g. 4 bytes on single-site `D920L11`/`PT620` or 1-unpatched-site `D920S10`/`TK630`/`Hi1620s_PC`; 8 bytes for 2 unpatched sites across dual FVs; stock `W510` already has all 4 sites across its dual FVs at 2000 MHz).
-  - Confirm `--verify` exit codes (`0` patched, `1` unpatched, `2` invalid/corrupt or CLI error) and idempotency.
+  - Confirm exact byte diff is strictly 14 bytes/slot (56 bytes for 4 L11 slots) or 17 bytes (1 S10 slot) for NCL (with entry `[11]` AN OFF `02 05 01 00 EC 00 00 00`), 3 bytes/slot when upgrading legacy AN-ON `[11]` -> AN-OFF `[11]`, and 2 `movk` instructions (4 changed bytes: 2 bytes per instruction) per patched `NIC_PLL1` site (e.g. 4 bytes on single-site `D920L11`/`PT620` or 1-unpatched-site `D920S10`/`TK630`/`Hi1620s_PC`; 8 bytes for 2 unpatched sites across dual FVs; stock `W510` already has all 4 sites across its dual FVs at 2000 MHz).
+  - Confirm IMP CGE-stub detection reports `imp_cge_stubbed = true` (`10.01.10T13`) and emits the warning on D920S10/TK630/Hi1620s_PC without mutating `0x400000..0x450000` or breaking `--verify`, and stays silent on D920L11 (`10.02.11T51`), W510 (`10.01.01T77`), and standalone 256 KiB NCL slices.
+  - Confirm `--verify` exit codes (`0` patched, `1` unpatched or legacy AN-ON `[11]`, `2` invalid/corrupt or CLI error) and idempotency.
 - Hardware test on D920L11:
   - Test `acpifix.efi` SSDT injection (`--dry-run` + boot WinPE -> verify `ACPI\DIXY9201` in Device Manager with `_CRS = 0x1_4807_0000..0x1_4807_FFFF` and 0 resource conflicts).
   - Test `patch_ncl --nic-pll1-2g` / `--pll1-only` flash + cold boot -> verify `PA 0x1_4807_0010 == 0x04240501` at boot without runtime pokes.
