@@ -1,6 +1,9 @@
 #include "test_framework.h"
 #include "mock_uefi.h"
 
+#include "acpi/aml.h"
+#include "acpi/dixy_hid.h"
+#include "acpi/ssdt_builder.h"
 #include "common/log.h"
 #include "core/context.h"
 #include "core/fix.h"
@@ -1843,13 +1846,24 @@ static void test_fix_hi1620_pcct_e2e_all_4_cppc_repairs_and_idempotent(void) {
                        EFI_SUCCESS);
         ASSERT_UINT_EQ(gcd_desc.Capabilities, HI1620_PCCT_RT_WC_CAPS);
         ASSERT_UINT_EQ(gcd_desc.Attributes, HI1620_PCCT_RT_WC_ATTRS);
+        ASSERT_UINT_EQ(ssdt_builder_count(&ctx.ssdt), 1U);
         ASSERT_UINT_EQ(mock_uefi_live_pool_allocs(), 0U);
 
-        /* Second run is idempotent (already EfiRuntimeServicesData with WC|RUNTIME). */
+        /* Second run is idempotent (already EfiRuntimeServicesData with WC|RUNTIME, CPLL not duplicated). */
         ASSERT_EQ(g_fix_hi1620_pcct.apply(&ctx), FIX_STATUS_OK);
         ASSERT_TRUE(ctx.has_pcct);
         ASSERT_UINT_EQ(mock_acpi_table_count(), 3U);
+        ASSERT_UINT_EQ(ssdt_builder_count(&ctx.ssdt), 1U);
         ASSERT_UINT_EQ(mock_uefi_live_pool_allocs(), 0U);
+
+        uint8_t *cpll_ssdt = NULL;
+        size_t cpll_ssdt_len = 0U;
+        ASSERT_EQ(ssdt_builder_build(&ctx.ssdt, &cpll_ssdt, &cpll_ssdt_len), AML_OK);
+        ASSERT_NOT_NULL(cpll_ssdt);
+        ASSERT_TRUE(cpll_ssdt_len > 36U);
+        ASSERT_UINT_EQ(hi1620_pcct_checksum_sum(cpll_ssdt, cpll_ssdt_len), 0U);
+        free(cpll_ssdt);
+        ssdt_builder_free(&ctx.ssdt);
     }
 
     /*
@@ -1898,6 +1912,8 @@ static void test_fix_hi1620_pcct_e2e_all_4_cppc_repairs_and_idempotent(void) {
                        EFI_SUCCESS);
         ASSERT_UINT_EQ(gcd_desc.Capabilities, HI1620_PCCT_RT_WC_CAPS); /* WB stripped */
         ASSERT_UINT_EQ(gcd_desc.Attributes, HI1620_PCCT_RT_WC_ATTRS);
+        ASSERT_UINT_EQ(ssdt_builder_count(&ctx.ssdt), 1U);
+        ssdt_builder_free(&ctx.ssdt);
         ASSERT_UINT_EQ(mock_uefi_live_pool_allocs(), 0U);
     }
 
@@ -1955,6 +1971,8 @@ static void test_fix_hi1620_pcct_e2e_all_4_cppc_repairs_and_idempotent(void) {
             }
         }
         ASSERT_UINT_EQ(patched_ssdts, 2U);
+        ASSERT_UINT_EQ(ssdt_builder_count(&ctx.ssdt), 1U);
+        ssdt_builder_free(&ctx.ssdt);
         ASSERT_UINT_EQ(mock_uefi_live_pool_allocs(), 0U);
     }
 
@@ -1992,6 +2010,7 @@ static void test_fix_hi1620_pcct_e2e_all_4_cppc_repairs_and_idempotent(void) {
         ASSERT_EQ(g_fix_hi1620_pcct.apply(&ctx), FIX_STATUS_OK);
         ASSERT_FALSE(ctx.has_pcct);
         ASSERT_FALSE(mock_acpi_has_signature(EFI_ACPI_SIG_PCCT));
+        ASSERT_UINT_EQ(ssdt_builder_count(&ctx.ssdt), 0U);
         ASSERT_MEM_EQ(pcc_mem, orig_copy, 0x10000U);
         ASSERT_UINT_EQ(mock_uefi_live_pool_allocs(), 0U);
         free(orig_copy);
@@ -2028,6 +2047,7 @@ static void test_fix_hi1620_pcct_e2e_all_4_cppc_repairs_and_idempotent(void) {
         ASSERT_EQ(g_fix_hi1620_pcct.apply(&ctx), FIX_STATUS_OK);
         ASSERT_FALSE(ctx.has_pcct);
         ASSERT_FALSE(mock_acpi_has_signature(EFI_ACPI_SIG_PCCT));
+        ASSERT_UINT_EQ(ssdt_builder_count(&ctx.ssdt), 0U);
         ASSERT_UINT_EQ(mock_uefi_live_pool_allocs(), 0U);
     }
 
@@ -2060,6 +2080,7 @@ static void test_fix_hi1620_pcct_fallback_uninstall_on_retype_failure(void) {
         ASSERT_EQ(g_fix_hi1620_pcct.apply(&ctx), FIX_STATUS_OK);
         ASSERT_FALSE(ctx.has_pcct);
         ASSERT_FALSE(mock_acpi_has_signature(EFI_ACPI_SIG_PCCT));
+        ASSERT_UINT_EQ(ssdt_builder_count(&ctx.ssdt), 0U);
         ASSERT_UINT_EQ(mock_uefi_live_pool_allocs(), 0U);
     }
 
@@ -2083,6 +2104,7 @@ static void test_fix_hi1620_pcct_fallback_uninstall_on_retype_failure(void) {
         ASSERT_EQ(g_fix_hi1620_pcct.apply(&ctx), FIX_STATUS_OK);
         ASSERT_FALSE(ctx.has_pcct);
         ASSERT_FALSE(mock_acpi_has_signature(EFI_ACPI_SIG_PCCT));
+        ASSERT_UINT_EQ(ssdt_builder_count(&ctx.ssdt), 0U);
         ASSERT_UINT_EQ(mock_uefi_live_pool_allocs(), 0U);
     }
 
@@ -2105,6 +2127,7 @@ static void test_fix_hi1620_pcct_fallback_uninstall_on_retype_failure(void) {
         ASSERT_EQ(g_fix_hi1620_pcct.apply(&ctx), FIX_STATUS_OK);
         ASSERT_FALSE(ctx.has_pcct);
         ASSERT_FALSE(mock_acpi_has_signature(EFI_ACPI_SIG_PCCT));
+        ASSERT_UINT_EQ(ssdt_builder_count(&ctx.ssdt), 0U);
         ASSERT_UINT_EQ(mock_uefi_live_pool_allocs(), 0U);
     }
 
@@ -2127,6 +2150,7 @@ static void test_fix_hi1620_pcct_fallback_uninstall_on_retype_failure(void) {
         ASSERT_EQ(g_fix_hi1620_pcct.apply(&ctx), FIX_STATUS_OK);
         ASSERT_FALSE(ctx.has_pcct);
         ASSERT_FALSE(mock_acpi_has_signature(EFI_ACPI_SIG_PCCT));
+        ASSERT_UINT_EQ(ssdt_builder_count(&ctx.ssdt), 0U);
         ASSERT_UINT_EQ(mock_uefi_live_pool_allocs(), 0U);
     }
 
@@ -2149,6 +2173,7 @@ static void test_fix_hi1620_pcct_fallback_uninstall_on_retype_failure(void) {
         ASSERT_EQ(g_fix_hi1620_pcct.apply(&ctx), FIX_STATUS_OK);
         ASSERT_FALSE(ctx.has_pcct);
         ASSERT_FALSE(mock_acpi_has_signature(EFI_ACPI_SIG_PCCT));
+        ASSERT_UINT_EQ(ssdt_builder_count(&ctx.ssdt), 0U);
         ASSERT_UINT_EQ(mock_uefi_live_pool_allocs(), 0U);
     }
 
@@ -2180,6 +2205,7 @@ static void test_fix_hi1620_pcct_fallback_uninstall_on_retype_failure(void) {
         ASSERT_EQ(g_fix_hi1620_pcct.apply(&ctx), FIX_STATUS_OK);
         ASSERT_FALSE(ctx.has_pcct);
         ASSERT_FALSE(mock_acpi_has_signature(EFI_ACPI_SIG_PCCT));
+        ASSERT_UINT_EQ(ssdt_builder_count(&ctx.ssdt), 0U);
         ASSERT_UINT_EQ(mock_uefi_live_pool_allocs(), 0U);
     }
 
@@ -2273,6 +2299,8 @@ static void test_fix_hi1620_pcct_split_region_and_acpi_proto_errors(void) {
         BS->FreePool(map);
 
         ASSERT_MEM_EQ(pcc_mem, expected_pcc, 0x10000U);
+        ASSERT_UINT_EQ(ssdt_builder_count(&ctx.ssdt), 1U);
+        ssdt_builder_free(&ctx.ssdt);
         ASSERT_UINT_EQ(mock_uefi_live_pool_allocs(), 0U);
     }
 
@@ -2298,6 +2326,7 @@ static void test_fix_hi1620_pcct_split_region_and_acpi_proto_errors(void) {
 
         ASSERT_EQ(g_fix_hi1620_pcct.apply(&ctx), FIX_STATUS_FAILED);
         ASSERT_TRUE(ctx.has_pcct);
+        ASSERT_UINT_EQ(ssdt_builder_count(&ctx.ssdt), 0U);
         ASSERT_UINT_EQ(mock_uefi_live_pool_allocs(), 0U);
     }
 
@@ -2326,6 +2355,7 @@ static void test_fix_hi1620_pcct_split_region_and_acpi_proto_errors(void) {
         ASSERT_UINT_EQ(g_counting_install_calls, 1U);
         ASSERT_FALSE(ctx.has_pcct);
         ASSERT_FALSE(mock_acpi_has_signature(EFI_ACPI_SIG_PCCT));
+        ASSERT_UINT_EQ(ssdt_builder_count(&ctx.ssdt), 0U);
         ASSERT_UINT_EQ(mock_acpi_table_count(), 0U);
         ASSERT_UINT_EQ(mock_uefi_live_pool_allocs(), 0U);
     }
@@ -2365,6 +2395,7 @@ static void test_fix_hi1620_pcct_split_region_and_acpi_proto_errors(void) {
         ctx.acpi_table = &bad_tbl;
 
         ASSERT_EQ(g_fix_hi1620_pcct.apply(&ctx), FIX_STATUS_FAILED);
+        ASSERT_UINT_EQ(ssdt_builder_count(&ctx.ssdt), 0U);
         ASSERT_TRUE(mock_acpi_has_signature(EFI_ACPI_SIG_SSDT));
         bool found_orig_ssdt = false;
         for (size_t i = 0; i < mock_acpi_table_count(); i++) {

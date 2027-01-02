@@ -1,6 +1,9 @@
 #include "test_framework.h"
 #include "mock_uefi.h"
 
+#include "acpi/aml.h"
+#include "acpi/dixy_hid.h"
+#include "acpi/ssdt_builder.h"
 #include "core/context.h"
 #include "core/fix.h"
 #include "common/log.h"
@@ -257,6 +260,31 @@ static void test_pcct_hi1620_repairs_pcct_and_reserves_memory(void) {
 
     ASSERT_MEM_EQ(pcc_mem, expected_pcc, 0x10000U);
 
+    /* Successful PCCT repair must also queue \_SB.CPLL (DIXY9202) into ctx.ssdt. */
+    ASSERT_UINT_EQ(ssdt_builder_count(&ctx.ssdt), 1U);
+    uint8_t *cpll_ssdt = NULL;
+    size_t cpll_ssdt_len = 0U;
+    ASSERT_EQ(ssdt_builder_build(&ctx.ssdt, &cpll_ssdt, &cpll_ssdt_len), AML_OK);
+    ASSERT_NOT_NULL(cpll_ssdt);
+    ASSERT_TRUE(cpll_ssdt_len > 36U);
+    ASSERT_MEM_EQ(cpll_ssdt, "SSDT", 4U);
+    ASSERT_UINT_EQ(acpi_sum_bytes(cpll_ssdt, cpll_ssdt_len), 0U);
+    bool found_cpll = false;
+    bool found_hid = false;
+    for (size_t i = 36U; i + 4U <= cpll_ssdt_len; i++) {
+        if (memcmp(cpll_ssdt + i, "CPLL", 4U) == 0) {
+            found_cpll = true;
+        }
+        if (i + 8U <= cpll_ssdt_len &&
+            memcmp(cpll_ssdt + i, DIXY_HID_HI1620_CPU_PLL, 8U) == 0) {
+            found_hid = true;
+        }
+    }
+    ASSERT_TRUE(found_cpll);
+    ASSERT_TRUE(found_hid);
+    free(cpll_ssdt);
+    ssdt_builder_free(&ctx.ssdt);
+
     fix_hi1620_pcct_set_test_phys_mem(0ULL, NULL, 0U);
     free(expected_pcc);
     free(pcc_mem);
@@ -295,11 +323,13 @@ static void test_pcct_hi1620_fallback_uninstalls_malformed_or_duplicate_pcct(voi
 
     ASSERT_FALSE(mock_acpi_has_signature(EFI_ACPI_SIG_PCCT));
     ASSERT_FALSE(ctx.has_pcct);
+    ASSERT_UINT_EQ(ssdt_builder_count(&ctx.ssdt), 0U);
     ASSERT_UINT_EQ(mock_acpi_table_count(), 3U);
     ASSERT_TRUE(mock_acpi_has_signature(EFI_SIGNATURE_32('F', 'A', 'C', 'P')));
     ASSERT_TRUE(mock_acpi_has_signature(EFI_SIGNATURE_32('A', 'P', 'I', 'C')));
     ASSERT_TRUE(mock_acpi_has_signature(EFI_SIGNATURE_32('G', 'T', 'D', 'T')));
 
+    ssdt_builder_free(&ctx.ssdt);
     ASSERT_UINT_EQ(mock_uefi_live_pool_allocs(), 0);
 }
 

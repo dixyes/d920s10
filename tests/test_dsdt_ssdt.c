@@ -16,6 +16,7 @@
 #include "core/context.h"
 #include "core/fix.h"
 #include "hi1620/hob_ddrc.h"
+#include "hi1620/pcct_fix.h"
 #include "uefi/uefi_acpi.h"
 #include "uefi/uefi_hob.h"
 #include "mock_uefi.h"
@@ -549,6 +550,58 @@ static void verify_uacpi_nsbc_device(void) {
     ASSERT_UINT_EQ(crs.addr64.maximum, 0x000000014807FFFFULL);
     ASSERT_UINT_EQ(crs.addr64.translation_offset, 0ULL);
     ASSERT_UINT_EQ(crs.addr64.address_length, 0x0000000000010000ULL);
+}
+
+static void verify_uacpi_cpll_device(void) {
+    uacpi_namespace_node *cpll = NULL;
+    ASSERT_EQ(
+        uacpi_namespace_node_find(uacpi_namespace_root(), "\\_SB_.CPLL", &cpll),
+        UACPI_STATUS_OK
+    );
+    ASSERT_NOT_NULL(cpll);
+
+    /* _HID == "DIXY9202" */
+    uacpi_id_string *hid = NULL;
+    ASSERT_EQ(uacpi_eval_hid(cpll, &hid), UACPI_STATUS_OK);
+    ASSERT_NOT_NULL(hid);
+    ASSERT_STR_EQ(hid->value, DIXY_HID_HI1620_CPU_PLL);
+    uacpi_free_id_string(hid);
+
+    /* _UID == 0 -> uACPI renders integer _UID as "0" */
+    uacpi_id_string *uid = NULL;
+    ASSERT_EQ(uacpi_eval_uid(cpll, &uid), UACPI_STATUS_OK);
+    ASSERT_NOT_NULL(uid);
+    ASSERT_STR_EQ(uid->value, "0");
+    uacpi_free_id_string(uid);
+
+    /* _STA == 0x0F */
+    uacpi_u32 sta = 0u;
+    ASSERT_EQ(uacpi_eval_sta(cpll, &sta), UACPI_STATUS_OK);
+    ASSERT_UINT_EQ(sta, 0x0Fu);
+
+    /* _CRS == QWordMemory(0x0000_0000_9034_0000 .. 0x0000_0000_9034_5FFF, len 0x6000) */
+    crs_verify_ctx_t crs;
+    memset(&crs, 0, sizeof(crs));
+    ASSERT_EQ(
+        uacpi_for_each_device_resource(cpll, "_CRS", verify_crs_cb, &crs),
+        UACPI_STATUS_OK
+    );
+    ASSERT_TRUE(crs.got_addr64);
+    ASSERT_UINT_EQ(crs.count, 1u);
+    ASSERT_UINT_EQ(crs.addr64.common.type, UACPI_RANGE_MEMORY);
+    ASSERT_UINT_EQ(crs.addr64.common.direction, UACPI_CONSUMER);
+    ASSERT_UINT_EQ(crs.addr64.common.decode_type, UACPI_POSITIVE_DECODE);
+    ASSERT_UINT_EQ(crs.addr64.common.fixed_min_address, UACPI_ADDRESS_FIXED);
+    ASSERT_UINT_EQ(crs.addr64.common.fixed_max_address, UACPI_ADDRESS_FIXED);
+    ASSERT_UINT_EQ(crs.addr64.common.attribute.memory.write_status, UACPI_WRITABLE);
+    ASSERT_UINT_EQ(crs.addr64.common.attribute.memory.caching, UACPI_NON_CACHEABLE);
+    ASSERT_UINT_EQ(crs.addr64.common.attribute.memory.range_type, UACPI_RANGE_TYPE_MEMORY);
+    ASSERT_UINT_EQ(crs.addr64.common.attribute.memory.translation, UACPI_IO_MEM_STATIC);
+    ASSERT_UINT_EQ(crs.addr64.granularity, 0ULL);
+    ASSERT_UINT_EQ(crs.addr64.minimum, 0x0000000090340000ULL);
+    ASSERT_UINT_EQ(crs.addr64.maximum, 0x0000000090345FFFULL);
+    ASSERT_UINT_EQ(crs.addr64.translation_offset, 0ULL);
+    ASSERT_UINT_EQ(crs.addr64.address_length, 0x0000000000006000ULL);
 }
 
 /* --- Test cases --- */
@@ -1719,6 +1772,232 @@ static void test_ssdt_commit_teardown_paths(void) {
     mock_uefi_reset();
 }
 
+static const uint8_t k_test_dsdt_s10_pcct[138] = {
+    0x50, 0x43, 0x43, 0x54, 0x8A, 0x00, 0x00, 0x00, 0x01, 0xA6, 0x48, 0x49, 0x53, 0x49, 0x20, 0x20,
+    0x48, 0x49, 0x50, 0x30, 0x38, 0x20, 0x20, 0x20, 0x00, 0x00, 0x00, 0x00, 0x48, 0x49, 0x53, 0x49,
+    0x24, 0x11, 0x15, 0x20, 0x00, 0x00, 0x00, 0x00, 0xCB, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x02, 0x5A, 0xFF, 0xFF, 0xFF, 0xFF, 0x00, 0x00, 0x00, 0x00, 0x00, 0x44, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x20, 0x00, 0x01, 0x08, 0x00, 0x01, 0x02,
+    0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x28, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x0A, 0x00, 0x00, 0x20,
+    0x00, 0x01, 0x08, 0x00, 0x01, 0x02, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+};
+
+static void setup_pcct_boot_ctx(boot_context_t *ctx) {
+    setup_boot_ctx_with_mock_acpi(ctx, HI1620_MIDR_VALUE, NULL);
+    static efi_guid_t acpi_sdt_guid = EFI_ACPI_SDT_PROTOCOL_GUID;
+    void *sdt_proto = NULL;
+    ASSERT_EQ(BS->LocateProtocol(&acpi_sdt_guid, NULL, &sdt_proto), EFI_SUCCESS);
+    ASSERT_NOT_NULL(sdt_proto);
+    ctx->acpi_sdt = (EFI_ACPI_SDT_PROTOCOL *)sdt_proto;
+    ctx->dxe_services = mock_get_dxe_services();
+    ctx->has_pcct = true;
+}
+
+static void test_hi1620_pcct_cpll_ssdt_uacpi_reload_and_idempotency(void) {
+    uint8_t *pcc_mem = (uint8_t *)calloc(1u, 0x10000u);
+    ASSERT_NOT_NULL(pcc_mem);
+
+    /* Case 1: Full E2E hi1620-pcct + hi1620-nic-subctrl + ssdt-commit + uACPI reload + re-run idempotency */
+    {
+        mock_uefi_reset();
+        log_set_level(LOG_LEVEL_QUIET);
+
+        synthetic_acpi_t sa;
+        synthetic_acpi_init(&sa, NULL);
+        static const efi_guid_t acpi2_guid = ACPI_20_TABLE_GUID;
+        mock_add_config_table(&acpi2_guid, &sa.rsdp);
+
+        mock_acpi_install_existing(k_test_dsdt_s10_pcct, sizeof(k_test_dsdt_s10_pcct));
+        mock_memmap_clear();
+        mock_memmap_add(EfiLoaderData, 0x44000000ULL, 16ULL, EFI_MEMORY_UC | EFI_MEMORY_RUNTIME);
+        mock_gcd_clear();
+        mock_gcd_add(0x44000000ULL, 0x10000ULL, EfiGcdMemoryTypeSystemMemory,
+                     EFI_MEMORY_UC | EFI_MEMORY_RUNTIME, 0ULL, NULL);
+        fix_hi1620_pcct_set_test_phys_mem(0x44000000ULL, pcc_mem, 0x10000u);
+
+        boot_context_t ctx;
+        setup_pcct_boot_ctx(&ctx);
+
+        ASSERT_EQ(g_fix_hi1620_pcct.apply(&ctx), FIX_STATUS_OK);
+        ASSERT_TRUE(ctx.has_pcct);
+        ASSERT_TRUE(ctx.uacpi_active);
+        ASSERT_UINT_EQ(ssdt_builder_count(&ctx.ssdt), 1u);
+
+        /* Combine with hi1620-nic-subctrl in the same SSDT */
+        ASSERT_EQ(g_fix_hi1620_nic_subctrl.apply(&ctx), FIX_STATUS_OK);
+        ASSERT_UINT_EQ(ssdt_builder_count(&ctx.ssdt), 2u);
+
+        ASSERT_EQ(g_fix_ssdt_commit.apply(&ctx), FIX_STATUS_OK);
+        ASSERT_FALSE(ctx.uacpi_active);
+        ASSERT_FALSE(uacpi_glue_is_ready());
+        ASSERT_UINT_EQ(mock_uefi_live_pool_allocs(), 0u);
+
+        /* Find the installed SSDT among installed ACPI tables */
+        const uint8_t *ssdt = NULL;
+        size_t ssdt_len = 0u;
+        for (size_t i = 0u; i < mock_acpi_table_count(); i++) {
+            size_t tlen = 0u;
+            const uint8_t *tbl = (const uint8_t *)mock_acpi_get_table(i, &tlen);
+            if (tbl != NULL && tlen > 36u && memcmp(tbl, "SSDT", 4u) == 0) {
+                ssdt = tbl;
+                ssdt_len = tlen;
+                break;
+            }
+        }
+        ASSERT_NOT_NULL(ssdt);
+        ASSERT_UINT_EQ(acpi_sum(ssdt, ssdt_len), 0u);
+
+        uint8_t *ssdt_copy = (uint8_t *)malloc(ssdt_len);
+        ASSERT_NOT_NULL(ssdt_copy);
+        memcpy(ssdt_copy, ssdt, ssdt_len);
+
+        /* Reload DSDT + generated SSDT into real uACPI and verify \_SB_.CPLL and \_SB_.NSBC */
+        ASSERT_EQ(uacpi_glue_init(), 0);
+        ctx.uacpi_active = true;
+        uacpi_table loaded_tbl;
+        memset(&loaded_tbl, 0, sizeof(loaded_tbl));
+        ASSERT_EQ(uacpi_table_install(ssdt_copy, &loaded_tbl), UACPI_STATUS_OK);
+        ASSERT_EQ(uacpi_table_load(loaded_tbl.index), UACPI_STATUS_OK);
+
+        verify_uacpi_cpll_device();
+        verify_uacpi_nsbc_device();
+
+        /* Re-running hi1620-pcct after SSDT load must skip queuing duplicate \_SB.CPLL */
+        ssdt_builder_init(&ctx.ssdt);
+        ASSERT_EQ(g_fix_hi1620_pcct.apply(&ctx), FIX_STATUS_OK);
+        ASSERT_TRUE(ctx.has_pcct);
+        ASSERT_UINT_EQ(ssdt_builder_count(&ctx.ssdt), 0u);
+
+        uacpi_glue_shutdown();
+        ctx.uacpi_active = false;
+        free(ssdt_copy);
+        ssdt_builder_free(&ctx.ssdt);
+        synthetic_acpi_free(&sa);
+        fix_hi1620_pcct_set_test_phys_mem(0ULL, NULL, 0u);
+        ASSERT_UINT_EQ(mock_uefi_live_pool_allocs(), 0u);
+        mock_uefi_reset();
+    }
+
+    /* Case 2: Existing device with _HID == DIXY9202 under a different name skips CPLL injection */
+    {
+        mock_uefi_reset();
+        log_set_level(LOG_LEVEL_QUIET);
+
+        byte_buf_t sb_children;
+        bb_init(&sb_children);
+        byte_buf_t dev;
+        bb_init(&dev);
+        aml_emit_name_hid(&dev, DIXY_HID_HI1620_CPU_PLL);
+        aml_emit_device(&sb_children, "PLL0", &dev);
+        bb_free(&dev);
+
+        synthetic_acpi_t sa;
+        synthetic_acpi_init(&sa, &sb_children);
+        bb_free(&sb_children);
+        static const efi_guid_t acpi2_guid = ACPI_20_TABLE_GUID;
+        mock_add_config_table(&acpi2_guid, &sa.rsdp);
+
+        mock_acpi_install_existing(k_test_dsdt_s10_pcct, sizeof(k_test_dsdt_s10_pcct));
+        mock_memmap_clear();
+        mock_memmap_add(EfiLoaderData, 0x44000000ULL, 16ULL, EFI_MEMORY_UC | EFI_MEMORY_RUNTIME);
+        mock_gcd_clear();
+        mock_gcd_add(0x44000000ULL, 0x10000ULL, EfiGcdMemoryTypeSystemMemory,
+                     EFI_MEMORY_UC | EFI_MEMORY_RUNTIME, 0ULL, NULL);
+        fix_hi1620_pcct_set_test_phys_mem(0x44000000ULL, pcc_mem, 0x10000u);
+
+        boot_context_t ctx;
+        setup_pcct_boot_ctx(&ctx);
+
+        ASSERT_EQ(g_fix_hi1620_pcct.apply(&ctx), FIX_STATUS_OK);
+        ASSERT_TRUE(ctx.has_pcct);
+        ASSERT_UINT_EQ(ssdt_builder_count(&ctx.ssdt), 0u);
+
+        uacpi_glue_shutdown();
+        ctx.uacpi_active = false;
+        ssdt_builder_free(&ctx.ssdt);
+        synthetic_acpi_free(&sa);
+        fix_hi1620_pcct_set_test_phys_mem(0ULL, NULL, 0u);
+        ASSERT_UINT_EQ(mock_uefi_live_pool_allocs(), 0u);
+        mock_uefi_reset();
+    }
+
+    /* Case 3: Existing \_SB.CPLL with a different _HID also skips to avoid name clash */
+    {
+        mock_uefi_reset();
+        log_set_level(LOG_LEVEL_QUIET);
+
+        byte_buf_t sb_children;
+        bb_init(&sb_children);
+        byte_buf_t dev;
+        bb_init(&dev);
+        aml_emit_name_hid(&dev, "DIXYF002");
+        aml_emit_device(&sb_children, "CPLL", &dev);
+        bb_free(&dev);
+
+        synthetic_acpi_t sa;
+        synthetic_acpi_init(&sa, &sb_children);
+        bb_free(&sb_children);
+        static const efi_guid_t acpi2_guid = ACPI_20_TABLE_GUID;
+        mock_add_config_table(&acpi2_guid, &sa.rsdp);
+
+        mock_acpi_install_existing(k_test_dsdt_s10_pcct, sizeof(k_test_dsdt_s10_pcct));
+        mock_memmap_clear();
+        mock_memmap_add(EfiLoaderData, 0x44000000ULL, 16ULL, EFI_MEMORY_UC | EFI_MEMORY_RUNTIME);
+        mock_gcd_clear();
+        mock_gcd_add(0x44000000ULL, 0x10000ULL, EfiGcdMemoryTypeSystemMemory,
+                     EFI_MEMORY_UC | EFI_MEMORY_RUNTIME, 0ULL, NULL);
+        fix_hi1620_pcct_set_test_phys_mem(0x44000000ULL, pcc_mem, 0x10000u);
+
+        boot_context_t ctx;
+        setup_pcct_boot_ctx(&ctx);
+
+        ASSERT_EQ(g_fix_hi1620_pcct.apply(&ctx), FIX_STATUS_OK);
+        ASSERT_TRUE(ctx.has_pcct);
+        ASSERT_UINT_EQ(ssdt_builder_count(&ctx.ssdt), 0u);
+
+        uacpi_glue_shutdown();
+        ctx.uacpi_active = false;
+        ssdt_builder_free(&ctx.ssdt);
+        synthetic_acpi_free(&sa);
+        fix_hi1620_pcct_set_test_phys_mem(0ULL, NULL, 0u);
+        ASSERT_UINT_EQ(mock_uefi_live_pool_allocs(), 0u);
+        mock_uefi_reset();
+    }
+
+    /* Case 4: Fallback PCCT uninstall does NOT queue \_SB.CPLL or initialize uACPI */
+    {
+        mock_uefi_reset();
+        log_set_level(LOG_LEVEL_QUIET);
+
+        synthetic_acpi_t sa;
+        synthetic_acpi_init(&sa, NULL);
+        static const efi_guid_t acpi2_guid = ACPI_20_TABLE_GUID;
+        mock_add_config_table(&acpi2_guid, &sa.rsdp);
+
+        uint8_t bad_pcct[138];
+        memcpy(bad_pcct, k_test_dsdt_s10_pcct, sizeof(bad_pcct));
+        bad_pcct[0x38u] = 0x80u; /* unaligned BaseAddress -> triggers fallback uninstall */
+        mock_acpi_install_existing(bad_pcct, sizeof(bad_pcct));
+
+        boot_context_t ctx;
+        setup_pcct_boot_ctx(&ctx);
+
+        ASSERT_EQ(g_fix_hi1620_pcct.apply(&ctx), FIX_STATUS_OK);
+        ASSERT_FALSE(ctx.has_pcct);
+        ASSERT_FALSE(ctx.uacpi_active);
+        ASSERT_UINT_EQ(ssdt_builder_count(&ctx.ssdt), 0u);
+
+        ssdt_builder_free(&ctx.ssdt);
+        synthetic_acpi_free(&sa);
+        ASSERT_UINT_EQ(mock_uefi_live_pool_allocs(), 0u);
+        mock_uefi_reset();
+    }
+
+    free(pcc_mem);
+}
+
 int main(int argc, char **argv) {
     static const test_case_t cases[] = {
         TEST_CASE(test_ssdt_builder_explicit_hid_and_mmio_validation),
@@ -1728,6 +2007,7 @@ int main(int argc, char **argv) {
         TEST_CASE(test_dsdt_missing_hid_ignore_skip_and_delete),
         TEST_CASE(test_dsdt_missing_hid_cid_forms_alias_failing_methods_and_precedence),
         TEST_CASE(test_hi1620_nic_subctrl_idempotent_and_non_hi1620),
+        TEST_CASE(test_hi1620_pcct_cpll_ssdt_uacpi_reload_and_idempotency),
         TEST_CASE(test_dsdt_ssdt_iasl_decompile),
         TEST_CASE(test_real_d920l11_dsdt),
         TEST_CASE(test_real_d920s10_dsdt),
